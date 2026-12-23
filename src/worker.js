@@ -1,27 +1,35 @@
 /**
- * Cloudflare Pages Function Proxy: GET /api/directory?dept=CSE
+ * Cloudflare Worker: Serves static frontend assets (from ./public)
+ * and proxies GET /api/directory?dept=CSE securely to Google Apps Script.
  *
- * Keeps your Google Apps Script URL, API secret, and Drive folder structure completely hidden
- * from GitHub and from browser DevTools.
- *
- * Configure these encrypted Environment Variables in Cloudflare Pages:
- *   Settings -> Environment variables -> Add variable (select "Encrypt" / Secret):
+ * Configure these encrypted Secrets in Cloudflare:
+ *   Worker -> Settings -> Variables and Secrets -> Add (Type: Secret):
  *     - APPS_SCRIPT_URL    : Your https://script.google.com/macros/s/.../exec URL
  *     - APPS_SCRIPT_SECRET : Same random secret stored in Apps Script Properties (API_SECRET)
  */
 
 const DEPT_REGEX = /^[A-Za-z0-9 _-]{1,32}$/;
-const ALLOWED_LINK_HOSTS = new Set([
-  "drive.google.com",
-  "docs.google.com",
-]);
+const ALLOWED_LINK_HOSTS = new Set(["drive.google.com", "docs.google.com"]);
 const EDGE_CACHE_TTL_SECONDS = 120;
 const REFRESH_COOLDOWN_SECONDS = 15;
 
-export async function onRequest(context) {
-  const { request, env } = context;
+export default {
+  async fetch(request, env, ctx) {
+    const url = new URL(request.url);
 
-  // Allow GET only
+    if (url.pathname === "/api/directory") {
+      return handleDirectoryRequest(request, env, ctx, url);
+    }
+
+    if (url.pathname.startsWith("/api/")) {
+      return jsonError("Not found", 404);
+    }
+
+    return env.ASSETS.fetch(request);
+  },
+};
+
+async function handleDirectoryRequest(request, env, ctx, reqUrl) {
   if (request.method !== "GET") {
     return jsonError("Method not allowed", 405, { Allow: "GET" });
   }
@@ -31,7 +39,7 @@ export async function onRequest(context) {
 
   if (!appsScriptUrl || !appsScriptSecret) {
     return jsonError(
-      "Backend is not configured. Add APPS_SCRIPT_URL and APPS_SCRIPT_SECRET in Cloudflare Pages Environment Variables.",
+      "Backend is not configured. Add APPS_SCRIPT_URL and APPS_SCRIPT_SECRET as Secrets in Cloudflare Worker Settings.",
       503
     );
   }
@@ -50,7 +58,6 @@ export async function onRequest(context) {
     return jsonError("Invalid backend configuration", 500);
   }
 
-  const reqUrl = new URL(request.url);
   const dept = (reqUrl.searchParams.get("dept") || "CSE").trim();
   if (!DEPT_REGEX.test(dept)) {
     return jsonError("Invalid department parameter", 400);
@@ -64,8 +71,6 @@ export async function onRequest(context) {
   cacheKeyUrl.searchParams.set("dept", dept.toUpperCase());
   const cacheKey = new Request(cacheKeyUrl.toString(), { method: "GET" });
 
-  // Serve from Cloudflare edge cache when available.
-  // Even on ?refresh=1, enforce a short cooldown using cache age so spammers can't burn quota.
   const cached = await cache.match(cacheKey);
   if (cached) {
     const cachedAt = Number(cached.headers.get("X-Cached-At") || "0");
@@ -116,11 +121,9 @@ export async function onRequest(context) {
     return jsonError("Unable to load directory", 502);
   }
 
-  // Strict allowlist sanitization: drop any unexpected fields, folder URLs, or non-Google links.
+  // Strict allowlist sanitization: drop any unexpected fields, folder URLs, or non-Google links
   const sanitized = sanitizePayload(rawPayload, dept);
-  const bodyText = JSON.stringify(sanitized);
-
-  const response = new Response(bodyText, {
+  const response = new Response(JSON.stringify(sanitized), {
     status: 200,
     headers: {
       "Content-Type": "application/json; charset=utf-8",
@@ -131,8 +134,8 @@ export async function onRequest(context) {
     },
   });
 
-  if (context.waitUntil) {
-    context.waitUntil(cache.put(cacheKey, response.clone()));
+  if (ctx && typeof ctx.waitUntil === "function") {
+    ctx.waitUntil(cache.put(cacheKey, response.clone()));
   } else {
     await cache.put(cacheKey, response.clone());
   }
