@@ -326,10 +326,17 @@ async function handleUploadRequest(request, env, ctx, reqUrl) {
   }
 
   if (!upstreamResponse.ok || !result || result.error || !result.ok) {
-    return jsonError(
-      result && result.error ? String(result.error) : "Upload failed.",
-      502
-    );
+    let reason = "Upload failed.";
+    if (result && result.error) {
+      reason = String(result.error);
+    } else if (!upstreamResponse.ok) {
+      reason = `Upload upstream returned HTTP ${upstreamResponse.status}.`;
+    } else if (result && Array.isArray(result.semesters)) {
+      reason = "Apps Script is still serving an old version of Code.gs. In Apps Script click Deploy -> Manage deployments -> Edit -> Version: New version -> Deploy.";
+    } else if (result && typeof result === "object") {
+      reason = `Unexpected response from Apps Script (keys: ${Object.keys(result).slice(0, 6).join(", ") || "none"}).`;
+    }
+    return jsonError(reason, 502);
   }
 
   // Update per-IP counter & invalidate cached directory so the new file shows immediately
