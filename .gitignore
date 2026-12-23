@@ -1,0 +1,17 @@
+# Local secrets and environment files — NEVER commit these
+.env
+.env.*
+.dev.vars
+*.local
+*.local.*
+secrets.*
+
+# Keep private backend script out of GitHub (paste directly into script.google.com)
+Code.gs
+
+# OS / editor clutter
+.DS_Store
+Thumbs.db
+desktop.ini
+node_modules/
+.wrangler/

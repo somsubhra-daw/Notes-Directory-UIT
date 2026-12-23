@@ -1,0 +1,136 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="referrer" content="no-referrer" />
+  <title>CSE Notes &amp; PYQs</title>
+  <meta name="description" content="Simple, searchable directory for CSE notes and previous year question papers (PYQs)." />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link
+    href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;600&display=swap"
+    rel="stylesheet"
+  />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <!-- Temporary Header: currently displays only CSE Notes & PYQs -->
+  <header class="site-header">
+    <div class="container header-inner">
+      <a href="#" class="site-title">CSE Notes &amp; PYQs</a>
+    </div>
+  </header>
+
+  <main class="container main-content">
+    <!-- Local file preview notice (only when opened via file://) -->
+    <div id="setupBanner" class="setup-banner" hidden>
+      <p>
+        <strong>Local preview mode:</strong> Deploy to Cloudflare Pages with <code>APPS_SCRIPT_URL</code> and <code>APPS_SCRIPT_SECRET</code> set in Environment Variables to load live notes securely.
+      </p>
+    </div>
+
+    <!-- Search & Quick Navigation -->
+    <section class="toolbar" aria-label="Search and filter notes">
+      <div class="search-box">
+        <svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="11" cy="11" r="8"></circle>
+          <path d="m21 21-4.3-4.3"></path>
+        </svg>
+        <input
+          type="search"
+          id="searchInput"
+          class="search-input"
+          placeholder="Search notes, PYQs, or paper codes (e.g. BSC-M102)..."
+          autocomplete="off"
+          aria-label="Search notes and PYQs"
+        />
+        <button type="button" id="clearSearchBtn" class="clear-btn" aria-label="Clear search" hidden>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M18 6 6 18"></path>
+            <path d="m6 6 12 12"></path>
+          </svg>
+        </button>
+        <kbd class="search-shortcut" aria-hidden="true">/</kbd>
+      </div>
+
+      <div class="controls-row">
+        <div class="filter-group" role="tablist" aria-label="Filter by resource type">
+          <button type="button" class="filter-btn active" data-filter="all" role="tab" aria-selected="true">All</button>
+          <button type="button" class="filter-btn" data-filter="notes" role="tab" aria-selected="false">Notes</button>
+          <button type="button" class="filter-btn" data-filter="pyqs" role="tab" aria-selected="false">PYQs</button>
+        </div>
+
+        <nav class="quick-nav" id="quickNav" aria-label="Jump to paper code">
+          <!-- Populated dynamically -->
+        </nav>
+      </div>
+
+      <div class="status-row">
+        <div class="results-status" id="resultsStatus" aria-live="polite"></div>
+        <button type="button" id="refreshBtn" class="refresh-btn" hidden>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"></path>
+            <path d="M21 3v5h-5"></path>
+          </svg>
+          <span>Refresh</span>
+        </button>
+      </div>
+    </section>
+
+    <!-- Loading Skeleton -->
+    <div id="loadingState" class="loading-state" hidden aria-live="polite" aria-label="Loading notes">
+      <div class="skeleton skeleton-heading"></div>
+      <div class="skeleton skeleton-card"></div>
+      <div class="skeleton skeleton-card"></div>
+    </div>
+
+    <!-- Error State -->
+    <section id="errorState" class="empty-state error-state" hidden aria-live="polite">
+      <div class="empty-icon error-icon" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+          <circle cx="12" cy="12" r="10"></circle>
+          <line x1="12" y1="8" x2="12" y2="12"></line>
+          <line x1="12" y1="16" x2="12.01" y2="16"></line>
+        </svg>
+      </div>
+      <h2 class="empty-title">Could not load notes</h2>
+      <p class="empty-text" id="errorText">Please try again in a moment.</p>
+      <button type="button" id="retryBtn" class="reset-btn">Try again</button>
+    </section>
+
+    <!-- Semesters Directory -->
+    <div id="directoryRoot" class="directory-root">
+      <!-- Populated dynamically -->
+    </div>
+
+    <!-- Empty State -->
+    <section id="emptyState" class="empty-state" hidden aria-live="polite">
+      <div class="empty-icon" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+          <circle cx="11" cy="11" r="8"></circle>
+          <path d="m21 21-4.3-4.3"></path>
+        </svg>
+      </div>
+      <h2 class="empty-title" id="emptyTitle">No matching notes or PYQs</h2>
+      <p class="empty-text" id="emptyText">Try searching with a different keyword or paper code.</p>
+      <div class="empty-actions">
+        <button type="button" id="emptyResetBtn" class="reset-btn">Clear filters</button>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <p id="footerText">CSE Notes &amp; PYQs Directory</p>
+    </div>
+  </footer>
+
+  <!-- Subtle toast for placeholder links / refresh feedback -->
+  <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+
+  <script src="config.js"></script>
+  <script src="data.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
