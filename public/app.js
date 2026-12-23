@@ -96,6 +96,7 @@
     external: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 17 17 7"></path><path d="M7 7h10v10"></path></svg>`,
     upload: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="17 8 12 3 7 8"></polyline><line x1="12" y1="3" x2="12" y2="15"></line></svg>`,
     close: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"></path><path d="m6 6 12 12"></path></svg>`,
+    download: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>`,
   };
 
   function escapeHtml(str) {
@@ -131,6 +132,36 @@
     } catch {
       return "";
     }
+  }
+
+  // Derive a safe direct-download URL from a validated Google Drive / Docs view URL
+  function buildDownloadUrl(safeViewUrl) {
+    if (!safeViewUrl) return "";
+    try {
+      const parsed = new URL(safeViewUrl);
+      const idMatch = parsed.pathname.match(/\/d\/([A-Za-z0-9_-]{10,})/);
+      if (parsed.hostname === "drive.google.com") {
+        const id = (idMatch && idMatch[1]) || parsed.searchParams.get("id");
+        if (id && /^[A-Za-z0-9_-]{10,}$/.test(id)) {
+          return `https://drive.google.com/uc?export=download&id=${encodeURIComponent(id)}`;
+        }
+      }
+      if (parsed.hostname === "docs.google.com" && idMatch && idMatch[1]) {
+        const id = encodeURIComponent(idMatch[1]);
+        if (parsed.pathname.startsWith("/document/")) {
+          return `https://docs.google.com/document/d/${id}/export?format=pdf`;
+        }
+        if (parsed.pathname.startsWith("/presentation/")) {
+          return `https://docs.google.com/presentation/d/${id}/export/pdf`;
+        }
+        if (parsed.pathname.startsWith("/spreadsheets/")) {
+          return `https://docs.google.com/spreadsheets/d/${id}/export?format=xlsx`;
+        }
+      }
+    } catch {
+      return "";
+    }
+    return "";
   }
 
   function highlightText(text, query) {
@@ -222,21 +253,33 @@
 
   function renderResourceItem(item, query) {
     const safeUrl = sanitizeExternalUrl(item.url);
+    const downloadUrl = buildDownloadUrl(safeUrl);
     const tagHtml = item.tag ? `<span class="meta-pill">${highlightText(item.tag, query)}</span>` : "";
     const formatHtml = item.format ? `<span>${escapeHtml(item.format)}</span>` : "";
     const sizeHtml = item.size ? `<span>· ${escapeHtml(item.size)}</span>` : "";
     const sampleHtml = item.sample ? `<span class="meta-pill sample-pill">Sample</span>` : "";
 
     if (safeUrl) {
+      const downloadBtnHtml = downloadUrl
+        ? `<a class="action-btn action-download" href="${escapeHtml(downloadUrl)}" target="_blank" rel="noopener noreferrer nofollow" aria-label="Download ${escapeHtml(item.title)}" title="Download">${ICONS.download}<span class="action-label">Download</span></a>`
+        : "";
+
       return `
         <li>
-          <a class="resource-item" href="${escapeHtml(safeUrl)}" target="_blank" rel="noopener noreferrer nofollow">
-            <div class="resource-info">
-              <span class="resource-title">${highlightText(item.title, query)}</span>
-              <span class="resource-meta">${tagHtml}${formatHtml}${sizeHtml}${sampleHtml}</span>
+          <div class="resource-item">
+            <a class="resource-main" href="${escapeHtml(safeUrl)}" target="_blank" rel="noopener noreferrer nofollow">
+              <div class="resource-info">
+                <span class="resource-title">${highlightText(item.title, query)}</span>
+                <span class="resource-meta">${tagHtml}${formatHtml}${sizeHtml}${sampleHtml}</span>
+              </div>
+            </a>
+            <div class="resource-actions">
+              ${downloadBtnHtml}
+              <a class="action-btn action-open" href="${escapeHtml(safeUrl)}" target="_blank" rel="noopener noreferrer nofollow" aria-label="Open ${escapeHtml(item.title)}" title="Open">
+                <span class="action-label">Open</span>${ICONS.external}
+              </a>
             </div>
-            <span class="resource-action">Open${ICONS.external}</span>
-          </a>
+          </div>
         </li>
       `;
     }

@@ -927,6 +927,74 @@ body {
   border: 1px dashed var(--border-strong);
 }
 
+.resource-main {
+  flex: 1;
+  min-width: 0;
+  text-decoration: none;
+  color: inherit;
+}
+
+.resource-main:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+.resource-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.action-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 6px 10px;
+  font-size: 0.76rem;
+  font-weight: 600;
+  text-decoration: none;
+  border-radius: 7px;
+  white-space: nowrap;
+  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+.action-btn svg {
+  width: 13px;
+  height: 13px;
+  flex-shrink: 0;
+}
+
+.action-download {
+  color: var(--text-secondary);
+  background-color: var(--surface);
+  border: 1px solid var(--border-strong);
+}
+
+.action-download:hover {
+  color: var(--success-text);
+  border-color: var(--success-border);
+  background-color: var(--success-bg);
+}
+
+.action-open {
+  color: var(--accent-text);
+  background-color: var(--accent-soft);
+  border: 1px solid var(--accent-border);
+}
+
+.action-open:hover {
+  color: #ffffff;
+  background-color: var(--accent-solid);
+  border-color: var(--accent-solid);
+}
+
+.action-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
 .resource-action {
   display: inline-flex;
   align-items: center;
@@ -1715,5 +1783,13 @@ mark {
   .recent-body {
     padding-left: 16px;
     padding-right: 16px;
+  }
+
+  .action-btn {
+    padding: 6px 8px;
+  }
+
+  .action-btn .action-label {
+    display: none;
   }
 }
