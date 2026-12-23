@@ -8,6 +8,7 @@
   const ALLOWED_HOSTS = new Set(["drive.google.com", "docs.google.com"]);
   const MAX_RAW_SELECT_BYTES = 25 * 1024 * 1024; // 25 MB before compression
   const MAX_UPLOAD_BYTES = 6 * 1024 * 1024; // 6 MB after compression
+  const MAX_FILES_PER_BATCH = 10;
 
   const IMAGE_EXTS = new Set(["jpg", "jpeg", "png", "webp", "gif", "bmp", "tif", "tiff", "avif", "heic", "heif"]);
   const COMPRESSIBLE_IMAGE_EXTS = new Set(["jpg", "jpeg", "png", "webp", "bmp"]);
@@ -47,11 +48,10 @@
   const compressionMode = document.getElementById("compressionMode");
   const uploadTagInput = document.getElementById("uploadTagInput");
   const uploadError = document.getElementById("uploadError");
-  const filePreviewCard = document.getElementById("filePreviewCard");
-  const imagePreviewThumb = document.getElementById("imagePreviewThumb");
-  const previewFileName = document.getElementById("previewFileName");
-  const previewStats = document.getElementById("previewStats");
-  const previewNote = document.getElementById("previewNote");
+  const uploadQueueWrap = document.getElementById("uploadQueueWrap");
+  const uploadSummaryText = document.getElementById("uploadSummaryText");
+  const clearQueueBtn = document.getElementById("clearQueueBtn");
+  const uploadQueueList = document.getElementById("uploadQueueList");
   const submitUploadBtn = document.getElementById("submitUploadBtn");
 
   // Share modal elements
@@ -83,9 +83,9 @@
   };
 
   let toastTimer = null;
-  let selectedRawFile = null;
-  let preparedUpload = null; // { fileName, mimeType, blob, previewUrl }
-  let activePreviewObjectUrl = "";
+  let uploadQueue = []; // array of { id, rawFile, ext, fileName, mimeType, blob, previewUrl, isImage, statsText, note, status, errorMsg }
+  let uploadQueueSeq = 0;
+  let isUploadingBatch = false;
 
   const ICONS = {
     notes: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20"></path></svg>`,
@@ -93,6 +93,7 @@
     chevron: `<svg class="chevron-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"></polyline></svg>`,
     external: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 17 17 7"></path><path d="M7 7h10v10"></path></svg>`,
     upload: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="17 8 12 3 7 8"></polyline><line x1="12" y1="3" x2="12" y2="15"></line></svg>`,
+    close: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"></path><path d="m6 6 12 12"></path></svg>`,
   };
 
   function escapeHtml(str) {
@@ -551,32 +552,28 @@
     return String(fileName).slice(lastDot + 1).toLowerCase();
   }
 
-  function clearPreviewObjectUrl() {
-    if (activePreviewObjectUrl) {
-      URL.revokeObjectURL(activePreviewObjectUrl);
-      activePreviewObjectUrl = "";
+  function revokeItemPreview(item) {
+    if (item && item.previewUrl) {
+      URL.revokeObjectURL(item.previewUrl);
+      item.previewUrl = "";
     }
   }
 
   function resetUploadState() {
-    selectedRawFile = null;
-    preparedUpload = null;
-    clearPreviewObjectUrl();
+    uploadQueue.forEach(revokeItemPreview);
+    uploadQueue = [];
+    isUploadingBatch = false;
     fileInput.value = "";
     uploadTagInput.value = "";
+    compressionMode.value = "max";
     uploadError.hidden = true;
     uploadError.textContent = "";
-    filePreviewCard.hidden = true;
-    imagePreviewThumb.hidden = true;
-    imagePreviewThumb.removeAttribute("src");
-    submitUploadBtn.disabled = true;
-    submitUploadBtn.textContent = "Upload file";
+    renderUploadQueue();
   }
 
   function showUploadError(message) {
     uploadError.textContent = message;
     uploadError.hidden = false;
-    submitUploadBtn.disabled = true;
   }
 
   function openUploadModal() {
@@ -586,9 +583,104 @@
   }
 
   function closeUploadModal() {
+    if (isUploadingBatch) return;
     uploadModal.hidden = true;
-    clearPreviewObjectUrl();
+    uploadQueue.forEach(revokeItemPreview);
+    uploadQueue = [];
     uploadBtn.focus();
+  }
+
+  function renderUploadQueue() {
+    if (uploadQueue.length === 0) {
+      uploadQueueWrap.hidden = true;
+      uploadQueueList.innerHTML = "";
+      submitUploadBtn.disabled = true;
+      submitUploadBtn.textContent = "Upload files";
+      return;
+    }
+
+    uploadQueueWrap.hidden = false;
+    const readyItems = uploadQueue.filter((item) => item.status === "ready");
+    const doneItems = uploadQueue.filter((item) => item.status === "done");
+    const totalOrig = readyItems.reduce((sum, item) => sum + item.rawFile.size, 0);
+    const totalFinal = readyItems.reduce((sum, item) => sum + (item.blob ? item.blob.size : 0), 0);
+
+    if (readyItems.length > 0 && totalOrig > 0) {
+      const savedPct = Math.max(0, Math.round((1 - totalFinal / totalOrig) * 100));
+      const fileWord = readyItems.length === 1 ? "file" : "files";
+      uploadSummaryText.textContent =
+        savedPct > 0
+          ? `${readyItems.length} ${fileWord} ready · ${formatBytes(totalOrig)} → ${formatBytes(totalFinal)} (−${savedPct}%)`
+          : `${readyItems.length} ${fileWord} ready · ${formatBytes(totalFinal)}`;
+    } else if (doneItems.length > 0) {
+      uploadSummaryText.textContent = `${doneItems.length} uploaded`;
+    } else {
+      uploadSummaryText.textContent = `${uploadQueue.length} selected`;
+    }
+
+    clearQueueBtn.hidden = isUploadingBatch;
+
+    uploadQueueList.innerHTML = uploadQueue
+      .map((item) => {
+        const isErr = item.status === "error";
+        const isDone = item.status === "done";
+        const isUploading = item.status === "uploading";
+        const cardClass = `file-preview-card${isErr ? " is-error" : isDone ? " is-done" : ""}`;
+        const thumbHtml =
+          item.isImage && item.previewUrl
+            ? `<img class="preview-thumb" src="${escapeHtml(item.previewUrl)}" alt="" />`
+            : `<div class="preview-doc-icon">${escapeHtml((item.ext || "FILE").toUpperCase().slice(0, 4))}</div>`;
+
+        let statusText = "Ready";
+        let statusClass = "queue-status-pill";
+        if (item.status === "processing") statusText = "Optimizing…";
+        else if (isUploading) {
+          statusText = "Uploading…";
+          statusClass += " is-uploading";
+        } else if (isDone) {
+          statusText = "Uploaded";
+          statusClass += " is-done";
+        } else if (isErr) {
+          statusText = "Skipped";
+          statusClass += " is-error";
+        }
+
+        const statsLine = isErr
+          ? `<p class="preview-stats is-error-text">${escapeHtml(item.errorMsg || "Invalid file")}</p>`
+          : `<p class="preview-stats">${escapeHtml(item.statsText || "")}</p>`;
+        const noteLine = item.note ? `<p class="preview-note">${escapeHtml(item.note)}</p>` : "";
+        const removeBtn =
+          !isUploadingBatch && !isDone
+            ? `<button type="button" class="queue-remove-btn" data-remove-id="${item.id}" aria-label="Remove ${escapeHtml(item.fileName)}">${ICONS.close}</button>`
+            : "";
+
+        return `
+          <li class="${cardClass}">
+            ${thumbHtml}
+            <div class="preview-details">
+              <p class="preview-name">${escapeHtml(item.fileName)}</p>
+              ${statsLine}
+              ${noteLine}
+            </div>
+            <div class="queue-item-actions">
+              <span class="${statusClass}">${statusText}</span>
+              ${removeBtn}
+            </div>
+          </li>
+        `;
+      })
+      .join("");
+
+    if (!isUploadingBatch) {
+      const hasProcessing = uploadQueue.some((item) => item.status === "processing");
+      submitUploadBtn.disabled = readyItems.length === 0 || hasProcessing;
+      submitUploadBtn.textContent =
+        readyItems.length > 1
+          ? `Upload ${readyItems.length} files`
+          : readyItems.length === 1
+            ? "Upload 1 file"
+            : "Upload files";
+    }
   }
 
   async function verifyMagicBytesClient(ext, file) {
@@ -679,7 +771,7 @@
   }
 
   async function compressImageSmart(file, presetKey) {
-    const preset = COMPRESSION_PRESETS[presetKey] || COMPRESSION_PRESETS.balanced;
+    const preset = COMPRESSION_PRESETS[presetKey] || COMPRESSION_PRESETS.max;
     const img = await loadImageFromFile(file);
 
     const origW = img.naturalWidth || img.width;
@@ -741,53 +833,50 @@
     };
   }
 
-  async function processSelectedFile(file) {
-    uploadError.hidden = true;
-    filePreviewCard.hidden = true;
-    imagePreviewThumb.hidden = true;
-    clearPreviewObjectUrl();
-    preparedUpload = null;
-    submitUploadBtn.disabled = true;
+  async function optimizeQueueItem(item) {
+    const file = item.rawFile;
+    const ext = item.ext;
+    revokeItemPreview(item);
+    item.errorMsg = "";
+    item.note = "";
+    item.statsText = "";
+    item.blob = null;
+    item.status = "processing";
+    renderUploadQueue();
 
-    if (!file) return;
-
-    const ext = getFileExtension(file.name);
     if (!IMAGE_EXTS.has(ext) && !DOC_EXTS.has(ext)) {
-      selectedRawFile = null;
-      showUploadError(
-        `".${ext || "unknown"}" files are not allowed. Upload only images (JPG, PNG, WebP, GIF, BMP, TIFF, AVIF, HEIC) or documents (PDF, DOC/DOCX, PPT/PPTX, XLS/XLSX, ODT/ODP/ODS, RTF, TXT, MD, CSV).`
-      );
+      item.status = "error";
+      item.errorMsg = `".${ext || "unknown"}" is not allowed (images & documents only).`;
+      renderUploadQueue();
       return;
     }
 
     if (file.size === 0) {
-      selectedRawFile = null;
-      showUploadError("This file is empty.");
+      item.status = "error";
+      item.errorMsg = "File is empty.";
+      renderUploadQueue();
       return;
     }
 
     if (file.size > MAX_RAW_SELECT_BYTES) {
-      selectedRawFile = null;
-      showUploadError("File is too large (max 25 MB before compression).");
+      item.status = "error";
+      item.errorMsg = "Exceeds 25 MB limit before compression.";
+      renderUploadQueue();
       return;
     }
 
     const validHeader = await verifyMagicBytesClient(ext, file);
     if (!validHeader) {
-      selectedRawFile = null;
-      showUploadError("File contents do not match its file extension. Please pick a valid image or document.");
+      item.status = "error";
+      item.errorMsg = "File contents do not match its extension.";
+      renderUploadQueue();
       return;
     }
-
-    selectedRawFile = file;
-    submitUploadBtn.textContent = "Optimizing…";
 
     try {
       let outBlob = file;
       let outName = file.name;
       let outMime = file.type || "application/octet-stream";
-      let note = "";
-      let statsText = "";
 
       if (COMPRESSIBLE_IMAGE_EXTS.has(ext)) {
         const result = await compressImageSmart(file, compressionMode.value);
@@ -799,52 +888,85 @@
           ? Math.round((1 - outBlob.size / file.size) * 100)
           : 0;
 
-        statsText = result.compressed
+        item.statsText = result.compressed
           ? `${formatBytes(file.size)} → ${formatBytes(outBlob.size)} (−${savedPct}%)`
-          : `${formatBytes(file.size)} (original kept — already compact)`;
-        note = result.compressed
-          ? `Resized ${result.origDims} → ${result.newDims} · converted to ${outName.split(".").pop().toUpperCase()} for crisp readability`
-          : `Dimensions ${result.origDims} kept intact`;
-
-        activePreviewObjectUrl = URL.createObjectURL(outBlob);
-        imagePreviewThumb.src = activePreviewObjectUrl;
-        imagePreviewThumb.hidden = false;
+          : `${formatBytes(file.size)} (original kept)`;
+        item.note = result.compressed
+          ? `${result.origDims} → ${result.newDims} · ${outName.split(".").pop().toUpperCase()}`
+          : `${result.origDims}`;
+        item.isImage = true;
+        item.previewUrl = URL.createObjectURL(outBlob);
       } else if (IMAGE_EXTS.has(ext)) {
-        statsText = `${formatBytes(file.size)}`;
-        note = ext === "gif"
-          ? "Animated GIF kept intact so animation is preserved."
-          : `${ext.toUpperCase()} image kept intact (original format preserved).`;
-        activePreviewObjectUrl = URL.createObjectURL(file);
-        imagePreviewThumb.src = activePreviewObjectUrl;
-        imagePreviewThumb.hidden = false;
+        item.statsText = formatBytes(file.size);
+        item.note = ext === "gif" ? "Animated GIF kept intact" : `${ext.toUpperCase()} kept intact`;
+        item.isImage = true;
+        item.previewUrl = URL.createObjectURL(file);
       } else {
-        statsText = `${formatBytes(file.size)} · Lossless`;
-        note = "Document kept lossless so text, formulas & formatting remain 100% crisp and searchable.";
+        item.statsText = `${formatBytes(file.size)} · Lossless`;
+        item.note = "Text & formatting preserved";
+        item.isImage = false;
       }
 
       if (outBlob.size > MAX_UPLOAD_BYTES) {
-        showUploadError(
-          `File is ${formatBytes(outBlob.size)} after compression, which exceeds the 6 MB upload limit. Try "Max compression" or a smaller file.`
-        );
-        submitUploadBtn.textContent = "Upload file";
+        revokeItemPreview(item);
+        item.status = "error";
+        item.errorMsg = `${formatBytes(outBlob.size)} after compression (max 6 MB).`;
+        renderUploadQueue();
         return;
       }
 
-      preparedUpload = {
-        fileName: outName,
-        mimeType: outMime,
-        blob: outBlob,
-      };
-
-      previewFileName.textContent = outName;
-      previewStats.textContent = statsText;
-      previewNote.textContent = note;
-      filePreviewCard.hidden = false;
-      submitUploadBtn.disabled = false;
-      submitUploadBtn.textContent = "Upload file";
+      item.fileName = outName;
+      item.mimeType = outMime;
+      item.blob = outBlob;
+      item.status = "ready";
+      renderUploadQueue();
     } catch {
-      showUploadError("Could not process this file. Please try another image or document.");
-      submitUploadBtn.textContent = "Upload file";
+      revokeItemPreview(item);
+      item.status = "error";
+      item.errorMsg = "Could not process this file.";
+      renderUploadQueue();
+    }
+  }
+
+  async function addFilesToQueue(fileList) {
+    if (isUploadingBatch) return;
+    uploadError.hidden = true;
+    const files = Array.from(fileList || []);
+    if (!files.length) return;
+
+    const slotsLeft = MAX_FILES_PER_BATCH - uploadQueue.filter((i) => i.status !== "done").length;
+    if (slotsLeft <= 0) {
+      showUploadError(`Maximum ${MAX_FILES_PER_BATCH} files per batch. Upload or clear existing items first.`);
+      return;
+    }
+
+    const accepted = files.slice(0, slotsLeft);
+    if (files.length > slotsLeft) {
+      showUploadError(
+        `Only the first ${slotsLeft} ${slotsLeft === 1 ? "file was" : "files were"} added (max ${MAX_FILES_PER_BATCH} per batch).`
+      );
+    }
+
+    const newItems = accepted.map((file) => ({
+      id: ++uploadQueueSeq,
+      rawFile: file,
+      ext: getFileExtension(file.name),
+      fileName: file.name,
+      mimeType: file.type || "application/octet-stream",
+      blob: null,
+      previewUrl: "",
+      isImage: false,
+      statsText: "",
+      note: "",
+      status: "processing",
+      errorMsg: "",
+    }));
+
+    uploadQueue.push(...newItems);
+    renderUploadQueue();
+
+    for (const item of newItems) {
+      await optimizeQueueItem(item);
     }
   }
 
@@ -862,49 +984,89 @@
   }
 
   async function submitUpload() {
-    if (!preparedUpload) return;
+    const readyItems = uploadQueue.filter((item) => item.status === "ready" && item.blob);
+    if (!readyItems.length || isUploadingBatch) return;
 
     if (isFileProtocol) {
-      showToast("Preview only — live uploads work once deployed on Cloudflare Workers.");
+      showToast("Preview only — live multi-upload works once deployed on Cloudflare Workers.");
       return;
     }
 
-    submitUploadBtn.disabled = true;
-    submitUploadBtn.textContent = "Uploading…";
+    isUploadingBatch = true;
     uploadError.hidden = true;
+    cancelUploadBtn.disabled = true;
+    closeUploadBtn.disabled = true;
+    compressionMode.disabled = true;
+    uploadTagInput.disabled = true;
+    submitUploadBtn.disabled = true;
 
-    try {
-      const dataBase64 = await blobToBase64(preparedUpload.blob);
-      const response = await fetch(uploadEndpoint, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        credentials: "omit",
-        body: JSON.stringify({
-          fileName: preparedUpload.fileName,
-          mimeType: preparedUpload.mimeType,
-          dataBase64,
-          tag: uploadTagInput.value.trim(),
-        }),
-      });
+    const tag = uploadTagInput.value.trim();
+    let uploadedCount = 0;
+    let failedCount = 0;
 
-      const result = await response.json().catch(() => null);
-      if (!response.ok || !result || result.error || !result.ok) {
-        throw new Error(
-          result && result.error ? result.error : `Upload failed (HTTP ${response.status})`
-        );
+    for (let i = 0; i < readyItems.length; i++) {
+      const item = readyItems[i];
+      item.status = "uploading";
+      submitUploadBtn.textContent = `Uploading ${i + 1} of ${readyItems.length}…`;
+      renderUploadQueue();
+
+      try {
+        const dataBase64 = await blobToBase64(item.blob);
+        const response = await fetch(uploadEndpoint, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          credentials: "omit",
+          body: JSON.stringify({
+            fileName: item.fileName,
+            mimeType: item.mimeType,
+            dataBase64,
+            tag,
+          }),
+        });
+
+        const result = await response.json().catch(() => null);
+        if (!response.ok || !result || result.error || !result.ok) {
+          throw new Error(
+            result && result.error ? result.error : `Upload failed (HTTP ${response.status})`
+          );
+        }
+
+        item.status = "done";
+        uploadedCount += 1;
+        if (result.file) {
+          state.recentlyUploaded.unshift(result.file);
+        }
+      } catch (err) {
+        item.status = "error";
+        item.errorMsg = err && err.message ? err.message : "Upload failed.";
+        failedCount += 1;
       }
 
-      if (result.file) {
-        state.recentlyUploaded.unshift(result.file);
-      }
+      renderUploadQueue();
+    }
+
+    isUploadingBatch = false;
+    cancelUploadBtn.disabled = false;
+    closeUploadBtn.disabled = false;
+    compressionMode.disabled = false;
+    uploadTagInput.disabled = false;
+
+    if (uploadedCount > 0) {
       state.updatedAt = new Date().toISOString();
-      closeUploadModal();
       render();
-      showToast("Uploaded to Recently Uploaded (Unorganised)!");
-    } catch (err) {
-      showUploadError(err && err.message ? err.message : "Upload failed. Please try again.");
-      submitUploadBtn.disabled = false;
-      submitUploadBtn.textContent = "Upload file";
+    }
+
+    if (failedCount === 0 && uploadedCount > 0) {
+      closeUploadModal();
+      showToast(
+        `Uploaded ${uploadedCount} ${uploadedCount === 1 ? "file" : "files"} to Recently Uploaded (Unorganised)!`
+      );
+    } else if (uploadedCount > 0) {
+      showUploadError(`${uploadedCount} uploaded, ${failedCount} failed. Check the items marked Skipped.`);
+      renderUploadQueue();
+    } else {
+      showUploadError("No files were uploaded. Please check the errors above.");
+      renderUploadQueue();
     }
   }
 
@@ -922,9 +1084,32 @@
     }
   });
 
-  dropZone.addEventListener("click", () => fileInput.click());
+  uploadQueueList.addEventListener("click", (event) => {
+    const removeBtn = event.target.closest("[data-remove-id]");
+    if (!removeBtn || isUploadingBatch) return;
+    const id = Number(removeBtn.dataset.removeId);
+    const idx = uploadQueue.findIndex((item) => item.id === id);
+    if (idx >= 0) {
+      revokeItemPreview(uploadQueue[idx]);
+      uploadQueue.splice(idx, 1);
+      renderUploadQueue();
+    }
+  });
+
+  clearQueueBtn.addEventListener("click", () => {
+    if (isUploadingBatch) return;
+    uploadQueue.forEach(revokeItemPreview);
+    uploadQueue = [];
+    fileInput.value = "";
+    uploadError.hidden = true;
+    renderUploadQueue();
+  });
+
+  dropZone.addEventListener("click", () => {
+    if (!isUploadingBatch) fileInput.click();
+  });
   dropZone.addEventListener("keydown", (event) => {
-    if (event.key === "Enter" || event.key === " ") {
+    if ((event.key === "Enter" || event.key === " ") && !isUploadingBatch) {
       event.preventDefault();
       fileInput.click();
     }
@@ -932,7 +1117,7 @@
 
   dropZone.addEventListener("dragover", (event) => {
     event.preventDefault();
-    dropZone.classList.add("is-dragover");
+    if (!isUploadingBatch) dropZone.classList.add("is-dragover");
   });
   dropZone.addEventListener("dragleave", () => {
     dropZone.classList.remove("is-dragover");
@@ -940,18 +1125,27 @@
   dropZone.addEventListener("drop", (event) => {
     event.preventDefault();
     dropZone.classList.remove("is-dragover");
-    const file = event.dataTransfer && event.dataTransfer.files && event.dataTransfer.files[0];
-    if (file) processSelectedFile(file);
+    if (event.dataTransfer && event.dataTransfer.files) {
+      addFilesToQueue(event.dataTransfer.files);
+    }
   });
 
   fileInput.addEventListener("change", () => {
-    const file = fileInput.files && fileInput.files[0];
-    if (file) processSelectedFile(file);
+    if (fileInput.files && fileInput.files.length) {
+      addFilesToQueue(fileInput.files);
+      fileInput.value = "";
+    }
   });
 
-  compressionMode.addEventListener("change", () => {
-    if (selectedRawFile && COMPRESSIBLE_IMAGE_EXTS.has(getFileExtension(selectedRawFile.name))) {
-      processSelectedFile(selectedRawFile);
+  compressionMode.addEventListener("change", async () => {
+    if (isUploadingBatch) return;
+    const compressible = uploadQueue.filter(
+      (item) =>
+        item.status !== "done" &&
+        COMPRESSIBLE_IMAGE_EXTS.has(item.ext)
+    );
+    for (const item of compressible) {
+      await optimizeQueueItem(item);
     }
   });
 

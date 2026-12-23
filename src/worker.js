@@ -13,7 +13,8 @@ const DEPT_REGEX = /^[A-Za-z0-9 _-]{1,32}$/;
 const ALLOWED_LINK_HOSTS = new Set(["drive.google.com", "docs.google.com"]);
 const EDGE_CACHE_TTL_SECONDS = 120;
 const REFRESH_COOLDOWN_SECONDS = 15;
-const UPLOAD_COOLDOWN_SECONDS = 8;
+const UPLOAD_WINDOW_SECONDS = 60;
+const MAX_UPLOADS_PER_WINDOW = 12;
 const MAX_UPLOAD_BYTES = 6 * 1024 * 1024; // 6 MB decoded limit
 const MAX_REQUEST_BODY_BYTES = 9 * 1024 * 1024; // ~6 MB base64 + JSON envelope
 
@@ -211,16 +212,29 @@ async function handleUploadRequest(request, env, ctx, reqUrl) {
     return jsonError("File exceeds the 6 MB upload limit after compression.", 413);
   }
 
-  // Per-IP cooldown guard (helps prevent spam uploads)
+  // Per-IP sliding-window upload guard (allows multi-file note batches while blocking spam)
   const clientIp = request.headers.get("CF-Connecting-IP") || "unknown";
   const cache = caches.default;
   const rateKey = new Request(`${reqUrl.origin}/__rate/upload/${encodeURIComponent(clientIp)}`, {
     method: "GET",
   });
-  const recentUpload = await cache.match(rateKey);
-  if (recentUpload) {
+  let uploadCount = 0;
+  let windowStart = Date.now();
+  const rateResp = await cache.match(rateKey);
+  if (rateResp) {
+    try {
+      const rateData = await rateResp.json();
+      if (Date.now() - Number(rateData.windowStart || 0) < UPLOAD_WINDOW_SECONDS * 1000) {
+        uploadCount = Number(rateData.count || 0);
+        windowStart = Number(rateData.windowStart || Date.now());
+      }
+    } catch {
+      uploadCount = 0;
+    }
+  }
+  if (uploadCount >= MAX_UPLOADS_PER_WINDOW) {
     return jsonError(
-      `Please wait ${UPLOAD_COOLDOWN_SECONDS} seconds before uploading another file.`,
+      `Upload limit reached (${MAX_UPLOADS_PER_WINDOW} files per minute). Please wait a moment and try again.`,
       429
     );
   }
@@ -318,19 +332,29 @@ async function handleUploadRequest(request, env, ctx, reqUrl) {
     );
   }
 
-  // Record cooldown & invalidate cached directory so the new file shows immediately
-  const cooldownResp = new Response("1", {
-    headers: { "Cache-Control": `public, max-age=${UPLOAD_COOLDOWN_SECONDS}` },
-  });
+  // Update per-IP counter & invalidate cached directory so the new file shows immediately
+  const remainingSec = Math.max(
+    1,
+    Math.ceil(UPLOAD_WINDOW_SECONDS - (Date.now() - windowStart) / 1000)
+  );
+  const updatedRateResp = new Response(
+    JSON.stringify({ count: uploadCount + 1, windowStart }),
+    {
+      headers: {
+        "Content-Type": "application/json",
+        "Cache-Control": `public, max-age=${remainingSec}`,
+      },
+    }
+  );
   const dirCacheKey = new Request(`${reqUrl.origin}/api/directory?dept=CSE`, {
     method: "GET",
   });
 
   if (ctx && typeof ctx.waitUntil === "function") {
-    ctx.waitUntil(cache.put(rateKey, cooldownResp));
+    ctx.waitUntil(cache.put(rateKey, updatedRateResp));
     ctx.waitUntil(cache.delete(dirCacheKey));
   } else {
-    await cache.put(rateKey, cooldownResp);
+    await cache.put(rateKey, updatedRateResp);
     await cache.delete(dirCacheKey);
   }
 
