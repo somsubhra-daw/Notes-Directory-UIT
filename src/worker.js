@@ -530,7 +530,24 @@ function sanitizePayload(payload, fallbackDept) {
     storageBytes,
     semesters,
     recentlyUploaded: sanitizeItems(payload.recentlyUploaded),
+    contributors: sanitizeContributors(payload.contributors),
   };
+}
+
+function sanitizeContributors(rawList) {
+  if (!Array.isArray(rawList)) return [];
+  const out = [];
+  for (let i = 0; i < rawList.length && out.length < 200; i++) {
+    const entry = rawList[i];
+    if (!entry || typeof entry !== "object") continue;
+    const name = cleanText(entry.name, 60);
+    if (!name) continue;
+    out.push({
+      name,
+      note: cleanText(entry.note, 80),
+    });
+  }
+  return out;
 }
 
 function sanitizeItems(rawItems) {

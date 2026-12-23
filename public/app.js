@@ -44,6 +44,9 @@
   const emptyTitle = document.getElementById("emptyTitle");
   const emptyText = document.getElementById("emptyText");
   const emptyResetBtn = document.getElementById("emptyResetBtn");
+  const hallOfFameSection = document.getElementById("hallOfFameSection");
+  const hofCount = document.getElementById("hofCount");
+  const hofList = document.getElementById("hofList");
   const storageNotice = document.getElementById("storageNotice");
 
   // Upload modal elements
@@ -98,6 +101,7 @@
   const state = {
     semesters: [],
     recentlyUploaded: [],
+    contributors: [],
     storageBytes: null,
     selectedSemesterId: "", // "" means show all non-empty semesters
     updatedAt: "",
@@ -553,6 +557,35 @@
     storageNotice.hidden = false;
   }
 
+  function renderHallOfFame() {
+    if (!hallOfFameSection || !hofList || !hofCount) return;
+    if (!state.contributors || state.contributors.length === 0 || state.loading || state.error) {
+      hallOfFameSection.hidden = true;
+      hofList.innerHTML = "";
+      return;
+    }
+
+    hallOfFameSection.hidden = false;
+    hofCount.textContent = String(state.contributors.length);
+    hofList.innerHTML = state.contributors
+      .map((entry, idx) => {
+        const isTop = idx === 0;
+        const noteHtml = entry.note
+          ? `<span class="hof-note">${escapeHtml(entry.note)}</span>`
+          : "";
+        return `
+          <li class="hof-item${isTop ? " hof-item-top" : ""}">
+            <span class="hof-rank" aria-hidden="true">${idx + 1}</span>
+            <div class="hof-info">
+              <span class="hof-name">${escapeHtml(entry.name)}</span>
+              ${noteHtml}
+            </div>
+          </li>
+        `;
+      })
+      .join("");
+  }
+
   function render() {
     clearSearchBtn.hidden = !state.query;
     loadingState.hidden = !state.loading;
@@ -561,6 +594,7 @@
     refreshBtn.classList.toggle("is-spinning", state.loading);
     renderStorageFooter();
     renderSemesterGrid();
+    renderHallOfFame();
     syncExploreActiveState();
 
     if (state.loading) {
@@ -760,6 +794,7 @@
 
       state.semesters = normalizeSemesters(payload.semesters || []);
       state.recentlyUploaded = Array.isArray(payload.recentlyUploaded) ? payload.recentlyUploaded : [];
+      state.contributors = Array.isArray(payload.contributors) ? payload.contributors : [];
       state.storageBytes =
         typeof payload.storageBytes === "number" && Number.isFinite(payload.storageBytes)
           ? payload.storageBytes

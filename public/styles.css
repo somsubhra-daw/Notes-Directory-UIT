@@ -2145,6 +2145,139 @@ mark {
   background-color: var(--gold-soft);
 }
 
+/* ---------- Hall of Fame (Contributors Board) ---------- */
+.hof-section {
+  margin-top: 44px;
+}
+
+.hof-card {
+  padding: 20px 22px 22px;
+  background-color: var(--surface);
+  border: 1px solid var(--gold-border);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-sm);
+}
+
+.hof-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 16px;
+}
+
+.hof-title-group {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.hof-trophy {
+  width: 38px;
+  height: 38px;
+  border-radius: 10px;
+  background-color: var(--gold-soft);
+  border: 1px solid var(--gold-border);
+  color: var(--gold-text);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.hof-trophy svg {
+  width: 20px;
+  height: 20px;
+}
+
+.hof-title {
+  margin: 0;
+  font-family: var(--font-heading);
+  font-weight: 400;
+  font-size: 1.05rem;
+  letter-spacing: 0.02em;
+  color: var(--gold-text);
+  line-height: 1.2;
+}
+
+.hof-subtitle {
+  margin: 2px 0 0;
+  font-size: 0.86rem;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+
+.hof-grid {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
+  gap: 10px;
+}
+
+.hof-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 11px 13px;
+  background-color: var(--surface-subtle);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+
+.hof-item:hover {
+  border-color: var(--gold-border);
+  background-color: var(--gold-soft);
+}
+
+.hof-rank {
+  min-width: 26px;
+  height: 26px;
+  padding: 0 6px;
+  border-radius: 999px;
+  font-size: 0.8rem;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background-color: var(--gold-soft);
+  border: 1px solid var(--gold-border);
+  color: var(--gold-text);
+  flex-shrink: 0;
+}
+
+.hof-item-top .hof-rank {
+  background-color: var(--gold);
+  border-color: var(--gold);
+  color: var(--gold-ink);
+}
+
+.hof-info {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.hof-name {
+  font-size: 1.02rem;
+  font-weight: 700;
+  color: var(--text);
+  overflow-wrap: anywhere;
+  line-height: 1.25;
+}
+
+.hof-note {
+  font-size: 0.82rem;
+  color: var(--text-muted);
+  overflow-wrap: anywhere;
+  line-height: 1.25;
+}
+
 /* ---------- Footer ---------- */
 .site-footer {
   border-top: 1px solid var(--border);
