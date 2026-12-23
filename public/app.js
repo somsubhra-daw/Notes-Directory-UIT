@@ -15,9 +15,9 @@
   const DOC_EXTS = new Set(["pdf", "doc", "docx", "ppt", "pptx", "xls", "xlsx", "odt", "odp", "ods", "rtf", "txt", "md", "csv"]);
 
   const COMPRESSION_PRESETS = {
-    max: { maxEdge: 1650, webpQuality: 0.62, jpegQuality: 0.64, label: "Max compression" },
-    balanced: { maxEdge: 2000, webpQuality: 0.74, jpegQuality: 0.76, label: "Balanced" },
-    light: { maxEdge: 2560, webpQuality: 0.85, jpegQuality: 0.86, label: "High detail" },
+    max: { maxEdge: 1650, maxShortEdge: 720, webpQuality: 0.62, jpegQuality: 0.64, label: "Max compression" },
+    balanced: { maxEdge: 2000, maxShortEdge: 960, webpQuality: 0.74, jpegQuality: 0.76, label: "Balanced" },
+    light: { maxEdge: 2560, maxShortEdge: 1280, webpQuality: 0.85, jpegQuality: 0.86, label: "High detail" },
   };
 
   const setupBanner = document.getElementById("setupBanner");
@@ -805,7 +805,24 @@
     const origW = img.naturalWidth || img.width;
     const origH = img.naturalHeight || img.height;
     const longEdge = Math.max(origW, origH);
-    const scale = longEdge > preset.maxEdge ? preset.maxEdge / longEdge : 1;
+    const shortEdge = Math.max(1, Math.min(origW, origH));
+    const aspectRatio = longEdge / shortEdge;
+    const MAX_CANVAS_DIM = 16000;
+
+    // For tall scrolling screenshots (e.g. 720x8248), NEVER crush the readable width!
+    // Only cap the short edge; cap the long edge only for normal aspect ratios (<= 2.2:1).
+    let scale = 1;
+    if (aspectRatio > 2.2) {
+      if (shortEdge > preset.maxShortEdge) {
+        scale = Math.min(scale, preset.maxShortEdge / shortEdge);
+      }
+      if (longEdge * scale > MAX_CANVAS_DIM) {
+        scale = Math.min(scale, MAX_CANVAS_DIM / longEdge);
+      }
+    } else if (longEdge > preset.maxEdge) {
+      scale = preset.maxEdge / longEdge;
+    }
+
     const targetW = Math.max(1, Math.round(origW * scale));
     const targetH = Math.max(1, Math.round(origH * scale));
 

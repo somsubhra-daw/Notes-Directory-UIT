@@ -151,7 +151,14 @@ async function handleDirectoryRequest(request, env, ctx, reqUrl) {
 
   if (!upstreamResponse.ok) {
     if (cached) return cached;
-    return jsonError("Backend request failed", 502);
+    const status = upstreamResponse.status;
+    let hint = `Backend request failed (HTTP ${status})`;
+    if (status === 404) {
+      hint = "Backend request failed (HTTP 404) — APPS_SCRIPT_URL points to a missing or archived deployment.";
+    } else if (status === 401 || status === 403) {
+      hint = `Backend request failed (HTTP ${status}) — check Apps Script deployment access is set to "Anyone".`;
+    }
+    return jsonError(hint, 502);
   }
 
   let rawPayload;
