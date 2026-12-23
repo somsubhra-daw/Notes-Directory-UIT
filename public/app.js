@@ -559,13 +559,19 @@
 
   function renderHallOfFame() {
     if (!hallOfFameSection || !hofList || !hofCount) return;
-    if (!state.contributors || state.contributors.length === 0 || state.loading || state.error) {
+    if (state.loading || state.error) {
       hallOfFameSection.hidden = true;
       hofList.innerHTML = "";
       return;
     }
 
     hallOfFameSection.hidden = false;
+    if (!state.contributors || state.contributors.length === 0) {
+      hofCount.textContent = "0";
+      hofList.innerHTML = `<li class="hof-empty">No contributors listed yet.</li>`;
+      return;
+    }
+
     hofCount.textContent = String(state.contributors.length);
     hofList.innerHTML = state.contributors
       .map((entry, idx) => {
