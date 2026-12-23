@@ -37,6 +37,7 @@
   const emptyTitle = document.getElementById("emptyTitle");
   const emptyText = document.getElementById("emptyText");
   const emptyResetBtn = document.getElementById("emptyResetBtn");
+  const storageNotice = document.getElementById("storageNotice");
 
   // Upload modal elements
   const uploadBtn = document.getElementById("uploadBtn");
@@ -73,6 +74,7 @@
   const state = {
     semesters: [],
     recentlyUploaded: [],
+    storageBytes: null,
     updatedAt: "",
     query: "",
     type: "all", // "all" | "notes" | "pyqs"
@@ -319,12 +321,34 @@
     return matchedRecent.length;
   }
 
+  function formatStorageGb(bytes) {
+    const num = Number(bytes);
+    if (!Number.isFinite(num) || num < 0) return "";
+    const gb = num / (1024 * 1024 * 1024);
+    if (gb === 0) return "0.00 GB";
+    if (gb < 0.001) return "< 0.001 GB";
+    if (gb < 0.1) return `${gb.toFixed(3)} GB`;
+    return `${gb.toFixed(2)} GB`;
+  }
+
+  function renderStorageFooter() {
+    if (!storageNotice) return;
+    if (state.storageBytes === null || !Number.isFinite(state.storageBytes)) {
+      storageNotice.hidden = true;
+      storageNotice.textContent = "";
+      return;
+    }
+    storageNotice.textContent = `Contributing my ${formatStorageGb(state.storageBytes)} for you`;
+    storageNotice.hidden = false;
+  }
+
   function render() {
     clearSearchBtn.hidden = !state.query;
     loadingState.hidden = !state.loading;
     errorState.hidden = state.loading || !state.error;
     refreshBtn.hidden = !state.isLiveMode;
     refreshBtn.classList.toggle("is-spinning", state.loading);
+    renderStorageFooter();
 
     if (state.loading) {
       directoryRoot.innerHTML = "";
@@ -524,6 +548,10 @@
 
       state.semesters = normalizeSemesters(payload.semesters || []);
       state.recentlyUploaded = Array.isArray(payload.recentlyUploaded) ? payload.recentlyUploaded : [];
+      state.storageBytes =
+        typeof payload.storageBytes === "number" && Number.isFinite(payload.storageBytes)
+          ? payload.storageBytes
+          : null;
       state.updatedAt = payload.updatedAt || new Date().toISOString();
       state.loading = false;
       state.error = "";
@@ -1033,6 +1061,9 @@
 
         item.status = "done";
         uploadedCount += 1;
+        if (state.storageBytes !== null && item.blob) {
+          state.storageBytes += item.blob.size;
+        }
         if (result.file) {
           state.recentlyUploaded.unshift(result.file);
         }

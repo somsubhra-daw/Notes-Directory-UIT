@@ -507,9 +507,13 @@ function sanitizePayload(payload, fallbackDept) {
     });
   }
 
+  const rawBytes = Number(payload.storageBytes);
+  const storageBytes = Number.isFinite(rawBytes) && rawBytes >= 0 ? Math.floor(rawBytes) : null;
+
   return {
     department: cleanText(payload.department, 40) || fallbackDept,
     updatedAt: cleanText(payload.updatedAt, 40) || new Date().toISOString(),
+    storageBytes,
     semesters,
     recentlyUploaded: sanitizeItems(payload.recentlyUploaded),
   };
