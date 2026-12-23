@@ -21,9 +21,16 @@
   };
 
   const setupBanner = document.getElementById("setupBanner");
+  const navSearchBtn = document.getElementById("navSearchBtn");
+  const themeToggleBtn = document.getElementById("themeToggleBtn");
+  const homeLogoBtn = document.getElementById("homeLogoBtn");
   const searchInput = document.getElementById("searchInput");
   const clearSearchBtn = document.getElementById("clearSearchBtn");
   const filterBtns = Array.from(document.querySelectorAll(".filter-btn"));
+  const exploreBtns = Array.from(document.querySelectorAll("[data-explore]"));
+  const semestersNavSection = document.getElementById("semestersNavSection");
+  const semesterGrid = document.getElementById("semesterGrid");
+  const showAllSemBtn = document.getElementById("showAllSemBtn");
   const quickNav = document.getElementById("quickNav");
   const resultsStatus = document.getElementById("resultsStatus");
   const refreshBtn = document.getElementById("refreshBtn");
@@ -68,13 +75,31 @@
   const nativeShareBtn = document.getElementById("nativeShareBtn");
   const toastEl = document.getElementById("toast");
 
+  // Live Preview modal elements
+  const previewModal = document.getElementById("previewModal");
+  const previewFormatBadge = document.getElementById("previewFormatBadge");
+  const previewModalTitle = document.getElementById("previewModalTitle");
+  const previewModalMeta = document.getElementById("previewModalMeta");
+  const previewDownloadBtn = document.getElementById("previewDownloadBtn");
+  const previewOpenBtn = document.getElementById("previewOpenBtn");
+  const closePreviewBtn = document.getElementById("closePreviewBtn");
+  const previewLoading = document.getElementById("previewLoading");
+  const previewIframe = document.getElementById("previewIframe");
+
+  // Install Web App banner elements
+  const installBanner = document.getElementById("installBanner");
+  const installDesc = document.getElementById("installDesc");
+  const installAppBtn = document.getElementById("installAppBtn");
+  const dismissInstallBtn = document.getElementById("dismissInstallBtn");
+
   const SHARE_MESSAGE =
-    "Stop begging the group chat for PDFs before exams 😅\nAll UIT Burdwan CSE Notes & PYQs in one clean, searchable place — made with ❤️ by Roll No 56!";
+    "Stop begging the group chat for PDFs before exams 😅\nAll University Institute of Technology · Burdwan University CSE Notes & PYQs in one clean, searchable place — made with ❤️ by Roll No 56!";
 
   const state = {
     semesters: [],
     recentlyUploaded: [],
     storageBytes: null,
+    selectedSemesterId: "", // "" means show all non-empty semesters
     updatedAt: "",
     query: "",
     type: "all", // "all" | "notes" | "pyqs"
@@ -97,6 +122,7 @@
     upload: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="17 8 12 3 7 8"></polyline><line x1="12" y1="3" x2="12" y2="15"></line></svg>`,
     close: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"></path><path d="m6 6 12 12"></path></svg>`,
     download: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>`,
+    eye: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path><circle cx="12" cy="12" r="3"></circle></svg>`,
   };
 
   function escapeHtml(str) {
@@ -156,6 +182,36 @@
         }
         if (parsed.pathname.startsWith("/spreadsheets/")) {
           return `https://docs.google.com/spreadsheets/d/${id}/export?format=xlsx`;
+        }
+      }
+    } catch {
+      return "";
+    }
+    return "";
+  }
+
+  // Derive a safe embeddable Google Drive / Docs preview URL
+  function buildPreviewUrl(safeViewUrl) {
+    if (!safeViewUrl) return "";
+    try {
+      const parsed = new URL(safeViewUrl);
+      const idMatch = parsed.pathname.match(/\/d\/([A-Za-z0-9_-]{10,})/);
+      if (parsed.hostname === "drive.google.com") {
+        const id = (idMatch && idMatch[1]) || parsed.searchParams.get("id");
+        if (id && /^[A-Za-z0-9_-]{10,}$/.test(id)) {
+          return `https://drive.google.com/file/d/${encodeURIComponent(id)}/preview`;
+        }
+      }
+      if (parsed.hostname === "docs.google.com" && idMatch && idMatch[1]) {
+        const id = encodeURIComponent(idMatch[1]);
+        if (parsed.pathname.startsWith("/document/")) {
+          return `https://docs.google.com/document/d/${id}/preview`;
+        }
+        if (parsed.pathname.startsWith("/presentation/")) {
+          return `https://docs.google.com/presentation/d/${id}/preview`;
+        }
+        if (parsed.pathname.startsWith("/spreadsheets/")) {
+          return `https://docs.google.com/spreadsheets/d/${id}/preview`;
         }
       }
     } catch {
@@ -251,32 +307,141 @@
     quickNav.innerHTML = links.join("");
   }
 
+  function getFileBadgeClass(format) {
+    const f = String(format || "").toUpperCase();
+    if (f === "PDF") return "is-pdf";
+    if (["JPG", "JPEG", "PNG", "WEBP", "GIF", "BMP", "TIFF", "TIF", "AVIF", "HEIC", "HEIF", "IMG"].includes(f)) {
+      return "is-img";
+    }
+    if (["DOC", "DOCX", "ODT", "RTF", "TXT", "MD", "PPT", "PPTX", "ODP", "XLS", "XLSX", "ODS", "CSV"].includes(f)) {
+      return "is-doc";
+    }
+    return "";
+  }
+
+  function extractSemesterNumber(title, fallbackIndex) {
+    const match = String(title || "").match(/(\d+)/);
+    return match ? match[1] : String(fallbackIndex + 1);
+  }
+
+  function renderSemesterGrid() {
+    if (!semestersNavSection || !semesterGrid) return;
+    if (state.loading || state.error || state.semesters.length === 0) {
+      semestersNavSection.hidden = true;
+      semesterGrid.innerHTML = "";
+      return;
+    }
+
+    semestersNavSection.hidden = false;
+    showAllSemBtn.hidden = !state.selectedSemesterId;
+
+    semesterGrid.innerHTML = state.semesters
+      .map((semester, idx) => {
+        const num = extractSemesterNumber(semester.title, idx);
+        const active = state.selectedSemesterId === semester.id;
+        return `
+          <button type="button" class="semester-tile${active ? " is-active" : ""}" data-sem-id="${escapeHtml(semester.id)}" aria-pressed="${active}">
+            <span class="semester-tile-num">${escapeHtml(num)}</span>
+            <span class="semester-tile-label">Semester</span>
+          </button>
+        `;
+      })
+      .join("");
+  }
+
+  function syncExploreActiveState() {
+    exploreBtns.forEach((btn) => {
+      const mode = btn.dataset.explore;
+      const isActive =
+        (mode === "notes" && state.type === "notes") ||
+        (mode === "pyqs" && state.type === "pyqs");
+      btn.classList.toggle("is-active", isActive);
+    });
+  }
+
+  function setTypeFilter(selected) {
+    state.type = selected;
+    filterBtns.forEach((b) => {
+      const isActive = b.dataset.filter === selected;
+      b.classList.toggle("active", isActive);
+      b.setAttribute("aria-selected", String(isActive));
+    });
+    syncExploreActiveState();
+    render();
+  }
+
+  function applyThemePreference(theme) {
+    if (theme === "light" || theme === "dark") {
+      document.documentElement.setAttribute("data-theme", theme);
+    } else {
+      document.documentElement.removeAttribute("data-theme");
+    }
+  }
+
+  function getCurrentEffectiveTheme() {
+    const attr = document.documentElement.getAttribute("data-theme");
+    if (attr === "light" || attr === "dark") return attr;
+    return window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches
+      ? "dark"
+      : "light";
+  }
+
+  function initTheme() {
+    try {
+      const saved = localStorage.getItem("uit_notes_theme");
+      if (saved === "light" || saved === "dark") {
+        applyThemePreference(saved);
+      }
+    } catch {
+      // Ignore storage errors
+    }
+  }
+
   function renderResourceItem(item, query) {
     const safeUrl = sanitizeExternalUrl(item.url);
     const downloadUrl = buildDownloadUrl(safeUrl);
+    const fmt = String(item.format || "FILE").toUpperCase();
+    const badgeClass = getFileBadgeClass(fmt);
+    const badgeHtml = `<span class="file-type-badge ${badgeClass}" aria-hidden="true">${escapeHtml(fmt.slice(0, 4))}</span>`;
     const tagHtml = item.tag ? `<span class="meta-pill">${highlightText(item.tag, query)}</span>` : "";
     const formatHtml = item.format ? `<span>${escapeHtml(item.format)}</span>` : "";
     const sizeHtml = item.size ? `<span>· ${escapeHtml(item.size)}</span>` : "";
     const sampleHtml = item.sample ? `<span class="meta-pill sample-pill">Sample</span>` : "";
 
     if (safeUrl) {
+      const previewUrl = buildPreviewUrl(safeUrl);
       const downloadBtnHtml = downloadUrl
         ? `<a class="action-btn action-download" href="${escapeHtml(downloadUrl)}" target="_blank" rel="noopener noreferrer nofollow" aria-label="Download ${escapeHtml(item.title)}" title="Download">${ICONS.download}<span class="action-label">Download</span></a>`
         : "";
+      const previewBtnHtml = previewUrl
+        ? `<button type="button" class="action-btn action-preview" data-preview-url="${escapeHtml(previewUrl)}" data-view-url="${escapeHtml(safeUrl)}" data-download-url="${escapeHtml(downloadUrl)}" data-title="${escapeHtml(item.title)}" data-format="${escapeHtml(fmt)}" data-meta="${escapeHtml([item.tag, item.format, item.size].filter(Boolean).join(" · "))}" aria-label="Preview ${escapeHtml(item.title)}" title="Live preview">${ICONS.eye}<span class="action-label">Preview</span></button>`
+        : "";
+
+      const titleMainHtml = previewUrl
+        ? `<button type="button" class="resource-main resource-main-btn" data-preview-url="${escapeHtml(previewUrl)}" data-view-url="${escapeHtml(safeUrl)}" data-download-url="${escapeHtml(downloadUrl)}" data-title="${escapeHtml(item.title)}" data-format="${escapeHtml(fmt)}" data-meta="${escapeHtml([item.tag, item.format, item.size].filter(Boolean).join(" · "))}">
+            ${badgeHtml}
+            <div class="resource-info">
+              <span class="resource-title">${highlightText(item.title, query)}</span>
+              <span class="resource-meta">${tagHtml}${formatHtml}${sizeHtml}${sampleHtml}</span>
+            </div>
+          </button>`
+        : `<a class="resource-main" href="${escapeHtml(safeUrl)}" target="_blank" rel="noopener noreferrer nofollow">
+            ${badgeHtml}
+            <div class="resource-info">
+              <span class="resource-title">${highlightText(item.title, query)}</span>
+              <span class="resource-meta">${tagHtml}${formatHtml}${sizeHtml}${sampleHtml}</span>
+            </div>
+          </a>`;
 
       return `
         <li>
           <div class="resource-item">
-            <a class="resource-main" href="${escapeHtml(safeUrl)}" target="_blank" rel="noopener noreferrer nofollow">
-              <div class="resource-info">
-                <span class="resource-title">${highlightText(item.title, query)}</span>
-                <span class="resource-meta">${tagHtml}${formatHtml}${sizeHtml}${sampleHtml}</span>
-              </div>
-            </a>
+            ${titleMainHtml}
             <div class="resource-actions">
+              ${previewBtnHtml}
               ${downloadBtnHtml}
-              <a class="action-btn action-open" href="${escapeHtml(safeUrl)}" target="_blank" rel="noopener noreferrer nofollow" aria-label="Open ${escapeHtml(item.title)}" title="Open">
-                <span class="action-label">Open</span>${ICONS.external}
+              <a class="action-btn action-open" href="${escapeHtml(safeUrl)}" target="_blank" rel="noopener noreferrer nofollow" aria-label="Open ${escapeHtml(item.title)}" title="Open in Drive">
+                ${ICONS.external}
               </a>
             </div>
           </div>
@@ -287,11 +452,14 @@
     return `
       <li>
         <a class="resource-item" href="#" data-placeholder="true" data-title="${escapeHtml(item.title)}">
-          <div class="resource-info">
-            <span class="resource-title">${highlightText(item.title, query)}</span>
-            <span class="resource-meta">${tagHtml}${formatHtml}${sizeHtml}${sampleHtml}</span>
+          <div class="resource-main">
+            ${badgeHtml}
+            <div class="resource-info">
+              <span class="resource-title">${highlightText(item.title, query)}</span>
+              <span class="resource-meta">${tagHtml}${formatHtml}${sizeHtml}${sampleHtml}</span>
+            </div>
           </div>
-          <span class="resource-action">Preview${ICONS.external}</span>
+          <span class="resource-action">${ICONS.external}</span>
         </a>
       </li>
     `;
@@ -392,6 +560,8 @@
     refreshBtn.hidden = !state.isLiveMode;
     refreshBtn.classList.toggle("is-spinning", state.loading);
     renderStorageFooter();
+    renderSemesterGrid();
+    syncExploreActiveState();
 
     if (state.loading) {
       directoryRoot.innerHTML = "";
@@ -420,7 +590,11 @@
 
     const semesterHtmlParts = [];
 
-    state.semesters.forEach((semester) => {
+    const activeSemesters = state.selectedSemesterId
+      ? state.semesters.filter((sem) => sem.id === state.selectedSemesterId)
+      : state.semesters;
+
+    activeSemesters.forEach((semester) => {
       const paperCards = [];
 
       semester.papers.forEach((paper) => {
@@ -548,14 +722,9 @@
 
   function resetFilters() {
     state.query = "";
-    state.type = "all";
+    state.selectedSemesterId = "";
     searchInput.value = "";
-    filterBtns.forEach((btn) => {
-      const active = btn.dataset.filter === "all";
-      btn.classList.toggle("active", active);
-      btn.setAttribute("aria-selected", String(active));
-    });
-    render();
+    setTypeFilter("all");
     searchInput.focus();
   }
 
@@ -1243,6 +1412,181 @@
   submitUploadBtn.addEventListener("click", submitUpload);
 
   /* ==========================================================================
+     Live Document / PDF Preview Modal Logic
+     ========================================================================== */
+
+  let lastPreviewTrigger = null;
+
+  function openPreviewModal(triggerEl) {
+    const previewUrl = sanitizeExternalUrl(triggerEl.dataset.previewUrl);
+    const viewUrl = sanitizeExternalUrl(triggerEl.dataset.viewUrl);
+    const downloadUrl = sanitizeExternalUrl(triggerEl.dataset.downloadUrl);
+    if (!previewUrl) return;
+
+    lastPreviewTrigger = triggerEl;
+    const fmt = (triggerEl.dataset.format || "PDF").toUpperCase();
+    previewFormatBadge.textContent = fmt.slice(0, 4);
+    previewFormatBadge.className = `file-type-badge ${getFileBadgeClass(fmt)}`;
+    previewModalTitle.textContent = triggerEl.dataset.title || "Document Preview";
+    previewModalMeta.textContent = triggerEl.dataset.meta || "";
+    previewOpenBtn.href = viewUrl || previewUrl;
+
+    if (downloadUrl) {
+      previewDownloadBtn.href = downloadUrl;
+      previewDownloadBtn.hidden = false;
+    } else {
+      previewDownloadBtn.hidden = true;
+    }
+
+    previewLoading.hidden = false;
+    previewIframe.src = previewUrl;
+    previewModal.hidden = false;
+    closePreviewBtn.focus();
+  }
+
+  function closePreviewModal() {
+    previewModal.hidden = true;
+    previewIframe.src = "about:blank";
+    previewLoading.hidden = false;
+    if (lastPreviewTrigger && typeof lastPreviewTrigger.focus === "function") {
+      lastPreviewTrigger.focus();
+    }
+    lastPreviewTrigger = null;
+  }
+
+  previewIframe.addEventListener("load", () => {
+    if (!previewModal.hidden && previewIframe.src !== "about:blank") {
+      previewLoading.hidden = true;
+    }
+  });
+
+  closePreviewBtn.addEventListener("click", closePreviewModal);
+  previewModal.addEventListener("click", (event) => {
+    if (event.target === previewModal) {
+      closePreviewModal();
+    }
+  });
+
+  document.addEventListener("click", (event) => {
+    const trigger = event.target.closest("[data-preview-url]");
+    if (!trigger) return;
+    event.preventDefault();
+    openPreviewModal(trigger);
+  });
+
+  /* ==========================================================================
+     PWA Service Worker & Install Web App Popup
+     ========================================================================== */
+
+  let deferredInstallPrompt = null;
+  const INSTALL_DISMISS_KEY = "uit_bu_install_dismissed_at";
+  const DISMISS_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
+
+  function isStandaloneMode() {
+    return (
+      (window.matchMedia && window.matchMedia("(display-mode: standalone)").matches) ||
+      window.navigator.standalone === true
+    );
+  }
+
+  function wasInstallRecentlyDismissed() {
+    try {
+      const ts = Number(localStorage.getItem(INSTALL_DISMISS_KEY) || "0");
+      return ts > 0 && Date.now() - ts < DISMISS_DAYS_MS;
+    } catch {
+      return false;
+    }
+  }
+
+  function getManualInstallHint() {
+    const ua = window.navigator.userAgent || "";
+    const isIos = /iphone|ipad|ipod/i.test(ua);
+    const isAndroid = /android/i.test(ua);
+    if (isIos) {
+      return "Tap Share, then \"Add to Home Screen\" to install.";
+    }
+    if (isAndroid) {
+      return "Tap Menu (⋮) → \"Install app\" or \"Add to Home screen\".";
+    }
+    return "Click the install icon in your browser's address bar (or Menu → Install app).";
+  }
+
+  function showInstallBanner() {
+    if (isStandaloneMode() || wasInstallRecentlyDismissed()) return;
+    if (deferredInstallPrompt) {
+      installDesc.textContent = "Install for quick 1-tap access to notes & PYQs.";
+      installAppBtn.hidden = false;
+    } else {
+      installDesc.textContent = "Get quick 1-tap access from your home screen.";
+      installAppBtn.hidden = false;
+    }
+    installBanner.hidden = false;
+  }
+
+  function initPwaInstall() {
+    if (isStandaloneMode()) return;
+
+    if (!isFileProtocol && "serviceWorker" in navigator) {
+      navigator.serviceWorker.register("/sw.js").catch(() => {});
+    }
+
+    window.addEventListener("beforeinstallprompt", (event) => {
+      event.preventDefault();
+      deferredInstallPrompt = event;
+      // Even if the user already saw the fallback hint earlier in this session,
+      // restore the live native Install button the instant the browser enables it.
+      installDesc.textContent = "Install for quick 1-tap access to notes & PYQs.";
+      installAppBtn.hidden = false;
+      if (!wasInstallRecentlyDismissed()) {
+        installBanner.hidden = false;
+      }
+    });
+
+    window.addEventListener("appinstalled", () => {
+      deferredInstallPrompt = null;
+      installBanner.hidden = true;
+      showToast("App installed! Open it anytime from your home screen.");
+    });
+
+    // Show the install popup after a short delay even if the browser delays
+    // or does not emit beforeinstallprompt (iOS Safari, Firefox, Brave, Incognito, etc.)
+    if (!wasInstallRecentlyDismissed()) {
+      setTimeout(() => {
+        showInstallBanner();
+      }, 1200);
+    }
+  }
+
+  installAppBtn.addEventListener("click", async () => {
+    if (deferredInstallPrompt) {
+      deferredInstallPrompt.prompt();
+      try {
+        const choice = await deferredInstallPrompt.userChoice;
+        if (choice && choice.outcome === "accepted") {
+          installBanner.hidden = true;
+        }
+      } catch {
+        // Ignore prompt errors
+      }
+      deferredInstallPrompt = null;
+      return;
+    }
+
+    // Helpful fallback when browser doesn't expose a programmatic install prompt
+    installDesc.textContent = getManualInstallHint();
+    installAppBtn.hidden = true;
+  });
+
+  dismissInstallBtn.addEventListener("click", () => {
+    installBanner.hidden = true;
+    try {
+      localStorage.setItem(INSTALL_DISMISS_KEY, String(Date.now()));
+    } catch {
+      // Ignore storage errors
+    }
+  });
+
+  /* ==========================================================================
      Share Modal Logic
      ========================================================================== */
 
@@ -1310,7 +1654,7 @@
     if (typeof navigator.share !== "function") return;
     try {
       await navigator.share({
-        title: "UIT Burdwan — CSE Notes & PYQs",
+        title: "University Institute of Technology · Burdwan University — CSE Notes & PYQs",
         text: SHARE_MESSAGE,
         url: getShareUrl(),
       });
@@ -1368,13 +1712,79 @@
     btn.addEventListener("click", () => {
       const selected = btn.dataset.filter;
       if (state.type === selected) return;
-      state.type = selected;
-      filterBtns.forEach((b) => {
-        const isActive = b.dataset.filter === selected;
-        b.classList.toggle("active", isActive);
-        b.setAttribute("aria-selected", String(isActive));
-      });
+      setTypeFilter(selected);
+    });
+  });
+
+  if (navSearchBtn) {
+    navSearchBtn.addEventListener("click", () => {
+      searchInput.scrollIntoView({ behavior: "smooth", block: "center" });
+      searchInput.focus();
+      searchInput.select();
+    });
+  }
+
+  if (themeToggleBtn) {
+    themeToggleBtn.addEventListener("click", () => {
+      const next = getCurrentEffectiveTheme() === "dark" ? "light" : "dark";
+      applyThemePreference(next);
+      try {
+        localStorage.setItem("uit_notes_theme", next);
+      } catch {
+        // Ignore storage errors
+      }
+    });
+  }
+
+  if (homeLogoBtn) {
+    homeLogoBtn.addEventListener("click", (event) => {
+      event.preventDefault();
+      state.query = "";
+      state.selectedSemesterId = "";
+      searchInput.value = "";
+      setTypeFilter("all");
+      window.scrollTo({ top: 0, behavior: "smooth" });
+    });
+  }
+
+  if (semesterGrid) {
+    semesterGrid.addEventListener("click", (event) => {
+      const tile = event.target.closest("[data-sem-id]");
+      if (!tile) return;
+      const semId = tile.dataset.semId;
+      state.selectedSemesterId = state.selectedSemesterId === semId ? "" : semId;
       render();
+      if (state.selectedSemesterId) {
+        directoryRoot.scrollIntoView({ behavior: "smooth", block: "start" });
+      }
+    });
+  }
+
+  if (showAllSemBtn) {
+    showAllSemBtn.addEventListener("click", () => {
+      state.selectedSemesterId = "";
+      render();
+    });
+  }
+
+  exploreBtns.forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const action = btn.dataset.explore;
+      if (action === "notes") {
+        setTypeFilter(state.type === "notes" ? "all" : "notes");
+        directoryRoot.scrollIntoView({ behavior: "smooth", block: "start" });
+      } else if (action === "pyqs") {
+        setTypeFilter(state.type === "pyqs" ? "all" : "pyqs");
+        directoryRoot.scrollIntoView({ behavior: "smooth", block: "start" });
+      } else if (action === "recent") {
+        if (!recentSection.hidden) {
+          recentSection.scrollIntoView({ behavior: "smooth", block: "start" });
+        } else {
+          showToast("No unorganised uploads match your current search.");
+        }
+      } else if (action === "upload") {
+        openUploadModal();
+      }
     });
   });
 
@@ -1436,6 +1846,10 @@
 
   document.addEventListener("keydown", (event) => {
     if (event.key === "Escape") {
+      if (!previewModal.hidden) {
+        closePreviewModal();
+        return;
+      }
       if (!uploadModal.hidden) {
         closeUploadModal();
         return;
@@ -1452,9 +1866,20 @@
       }
     }
 
+    if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
+      event.preventDefault();
+      if (previewModal.hidden && uploadModal.hidden && shareModal.hidden) {
+        searchInput.scrollIntoView({ behavior: "smooth", block: "center" });
+        searchInput.focus();
+        searchInput.select();
+      }
+      return;
+    }
+
     const tag = document.activeElement?.tagName;
     if (
       event.key === "/" &&
+      previewModal.hidden &&
       uploadModal.hidden &&
       shareModal.hidden &&
       tag !== "INPUT" &&
@@ -1467,5 +1892,7 @@
     }
   });
 
+  initTheme();
+  initPwaInstall();
   init();
 })();

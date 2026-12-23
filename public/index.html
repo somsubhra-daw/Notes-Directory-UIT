@@ -5,41 +5,81 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta name="referrer" content="no-referrer" />
   <meta name="color-scheme" content="light dark" />
-  <meta name="theme-color" media="(prefers-color-scheme: light)" content="#ffffff" />
-  <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#131924" />
-  <title>University Institute of Technology — CSE Notes &amp; PYQs</title>
-  <meta name="description" content="Simple, searchable directory for CSE notes and previous year question papers (PYQs) at University Institute of Technology, Burdwan University." />
-  <link rel="preconnect" href="https://fonts.googleapis.com" />
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link
-    href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;600&display=swap"
-    rel="stylesheet"
-  />
+  <meta name="theme-color" media="(prefers-color-scheme: light)" content="#fafafa" />
+  <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#050505" />
+  <title>University Institute of Technology · Burdwan University — CSE Notes &amp; PYQs</title>
+  <meta name="description" content="CSE Notes, PYQs & study resources for University Institute of Technology, Burdwan University." />
+  <link rel="icon" type="image/png" href="Logo_of_UIT.png" />
+  <link rel="apple-touch-icon" href="icon-192.png" />
+  <link rel="manifest" href="manifest.webmanifest" />
+  <link rel="preload" href="fonts/ZenDots-Regular.ttf" as="font" type="font/ttf" crossorigin />
+  <link rel="preload" href="fonts/Genos-VariableFont_wght.ttf" as="font" type="font/ttf" crossorigin />
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
+  <!-- Compact Top Navigation -->
   <header class="site-header">
     <div class="container header-inner">
-      <div class="brand-block">
-        <a href="#" class="brand">
-          <span class="site-title">University Institute of Technology</span>
-          <span class="site-tagline">Burdwan University</span>
-        </a>
-        <p class="header-credit">
-          Made with <span aria-label="love">❤️</span>, last-minute caffeine &amp; questionable attendance by <strong>Roll No 56</strong>
-        </p>
-      </div>
+      <a href="#" class="brand-logo" id="homeLogoBtn">
+        <span class="logo-mark logo-image-wrap" aria-hidden="true">
+          <img src="Logo_of_UIT.png" alt="University Institute of Technology, Burdwan University Logo" class="logo-img" />
+        </span>
+        <span class="logo-text-group">
+          <span class="logo-title">University Institute of Technology</span>
+          <span class="logo-sub">Burdwan University</span>
+        </span>
+      </a>
+
       <div class="header-actions">
-        <span class="header-badge">CSE Notes &amp; PYQs</span>
+        <a
+          href="https://uitbu.in/student_login.aspx"
+          target="_blank"
+          rel="noopener noreferrer nofollow"
+          class="nav-portal-btn"
+          aria-label="Official UIT Student Portal"
+          title="Official UIT Student Portal"
+        >
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M22 10v6M2 10l10-5 10 5-10 5z"></path>
+            <path d="M6 12v5c3 3 9 3 12 0v-5"></path>
+          </svg>
+          <span class="btn-label">Student Portal</span>
+          <svg class="nav-portal-arrow" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M7 17 17 7"></path>
+            <path d="M7 7h10v10"></path>
+          </svg>
+        </a>
+        <button type="button" id="navSearchBtn" class="icon-btn" aria-label="Search notes (Ctrl+K)" title="Search (Ctrl+K)">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="11" cy="11" r="8"></circle>
+            <path d="m21 21-4.3-4.3"></path>
+          </svg>
+        </button>
+        <button type="button" id="themeToggleBtn" class="icon-btn" aria-label="Toggle dark or light theme" title="Toggle theme">
+          <svg class="icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path>
+          </svg>
+          <svg class="icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="5"></circle>
+            <line x1="12" y1="1" x2="12" y2="3"></line>
+            <line x1="12" y1="21" x2="12" y2="23"></line>
+            <line x1="4.22" y1="4.22" x2="5.64" y2="5.64"></line>
+            <line x1="18.36" y1="18.36" x2="19.78" y2="19.78"></line>
+            <line x1="1" y1="12" x2="3" y2="12"></line>
+            <line x1="21" y1="12" x2="23" y2="12"></line>
+            <line x1="4.22" y1="19.78" x2="5.64" y2="18.36"></line>
+            <line x1="18.36" y1="5.64" x2="19.78" y2="4.22"></line>
+          </svg>
+        </button>
         <button type="button" id="uploadBtn" class="upload-btn" aria-haspopup="dialog" aria-controls="uploadModal" aria-label="Upload notes or PYQs">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
             <polyline points="17 8 12 3 7 8"></polyline>
             <line x1="12" y1="3" x2="12" y2="15"></line>
           </svg>
-          <span>Upload</span>
+          <span class="btn-label">Upload</span>
         </button>
-        <button type="button" id="shareBtn" class="share-btn" aria-haspopup="dialog" aria-controls="shareModal" aria-label="Share this website">
+        <button type="button" id="shareBtn" class="icon-btn" aria-haspopup="dialog" aria-controls="shareModal" aria-label="Share this website" title="Share">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <circle cx="18" cy="5" r="3"></circle>
             <circle cx="6" cy="12" r="3"></circle>
@@ -47,7 +87,6 @@
             <line x1="8.59" y1="13.51" x2="15.42" y2="17.49"></line>
             <line x1="15.41" y1="6.51" x2="8.59" y2="10.49"></line>
           </svg>
-          <span>Share</span>
         </button>
       </div>
     </div>
@@ -57,12 +96,28 @@
     <!-- Local file preview notice (only when opened via file://) -->
     <div id="setupBanner" class="setup-banner" hidden>
       <p>
-        <strong>Local preview mode:</strong> Deploy to Cloudflare Pages with <code>APPS_SCRIPT_URL</code> and <code>APPS_SCRIPT_SECRET</code> set in Environment Variables to load live notes securely.
+        <strong>Local preview mode:</strong> Open on Cloudflare Pages to load live Google Drive files and enable uploads.
       </p>
     </div>
 
-    <!-- Search & Quick Navigation -->
-    <section class="toolbar" aria-label="Search and filter notes">
+    <!-- Hero Section -->
+    <section class="hero" aria-label="Introduction and search">
+      <p class="hero-eyebrow">CSE Notes &amp; PYQs Directory</p>
+      <h1 class="hero-title">
+        Your academics,<br />
+        <span class="hero-accent">all in one place.</span>
+      </h1>
+      <p class="hero-subtitle">
+        Notes, previous year questions and study resources — preview PDFs right here before downloading.
+        <span class="hero-credit">Made with <span aria-label="love">❤️</span>, last-minute caffeine &amp; questionable attendance by <strong>Roll No 56</strong>.</span>
+      </p>
+
+      <div class="hero-cta-row">
+        <span class="hero-disclaimer">
+          Unofficial student-run site — not officially affiliated with or maintained by UIT BU.
+        </span>
+      </div>
+
       <div class="search-box">
         <svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <circle cx="11" cy="11" r="8"></circle>
@@ -72,9 +127,9 @@
           type="search"
           id="searchInput"
           class="search-input"
-          placeholder="Search notes, PYQs, or paper codes (e.g. BSC-M102)..."
+          placeholder="Search subjects, notes, PYQs..."
           autocomplete="off"
-          aria-label="Search notes and PYQs"
+          aria-label="Search subjects, notes, and PYQs"
         />
         <button type="button" id="clearSearchBtn" class="clear-btn" aria-label="Clear search" hidden>
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -82,9 +137,74 @@
             <path d="m6 6 12 12"></path>
           </svg>
         </button>
-        <kbd class="search-shortcut" aria-hidden="true">/</kbd>
+        <kbd class="search-shortcut" aria-hidden="true">Ctrl K</kbd>
       </div>
+    </section>
 
+    <!-- Browse Semesters (only non-empty semesters shown) -->
+    <section id="semestersNavSection" class="home-section" aria-label="Browse semesters" hidden>
+      <div class="section-head-row">
+        <h2 class="section-heading">Browse semesters</h2>
+        <button type="button" id="showAllSemBtn" class="text-link-btn" hidden>Show all</button>
+      </div>
+      <div id="semesterGrid" class="semester-grid">
+        <!-- Populated dynamically -->
+      </div>
+    </section>
+
+    <!-- Explore Resources (2x2 clean grid matching screenshot) -->
+    <section class="home-section" aria-label="Explore resources">
+      <h2 class="section-heading">Explore resources</h2>
+      <div class="explore-grid">
+        <button type="button" class="explore-card" data-explore="notes">
+          <span class="explore-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z"></path>
+              <polyline points="14 2 14 8 20 8"></polyline>
+              <line x1="16" y1="13" x2="8" y2="13"></line>
+              <line x1="16" y1="17" x2="8" y2="17"></line>
+            </svg>
+          </span>
+          <span class="explore-text">Class Notes</span>
+        </button>
+
+        <button type="button" class="explore-card" data-explore="pyqs">
+          <span class="explore-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M9 5H7a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2"></path>
+              <rect x="9" y="3" width="6" height="4" rx="1"></rect>
+              <path d="M9 12h6"></path>
+              <path d="M9 16h6"></path>
+            </svg>
+          </span>
+          <span class="explore-text">PYQs</span>
+        </button>
+
+        <button type="button" class="explore-card" data-explore="recent">
+          <span class="explore-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="12" cy="12" r="10"></circle>
+              <polyline points="12 6 12 12 16 14"></polyline>
+            </svg>
+          </span>
+          <span class="explore-text">Recently Added</span>
+        </button>
+
+        <button type="button" class="explore-card" data-explore="upload">
+          <span class="explore-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+              <polyline points="17 8 12 3 7 8"></polyline>
+              <line x1="12" y1="3" x2="12" y2="15"></line>
+            </svg>
+          </span>
+          <span class="explore-text">Upload Notes</span>
+        </button>
+      </div>
+    </section>
+
+    <!-- Active Filter Bar & Quick Paper Jump -->
+    <section class="toolbar" aria-label="Filter controls">
       <div class="controls-row">
         <div class="filter-group" role="tablist" aria-label="Filter by resource type">
           <button type="button" class="filter-btn active" data-filter="all" role="tab" aria-selected="true">All</button>
@@ -130,15 +250,15 @@
       <button type="button" id="retryBtn" class="reset-btn">Try again</button>
     </section>
 
+    <!-- Recently Uploaded (Unorganised) -->
+    <section id="recentSection" class="recent-section" aria-label="Recently uploaded unorganised files" hidden>
+      <!-- Populated dynamically -->
+    </section>
+
     <!-- Semesters Directory -->
     <div id="directoryRoot" class="directory-root">
       <!-- Populated dynamically -->
     </div>
-
-    <!-- Recently Uploaded (Unorganised) — always visible to viewers -->
-    <section id="recentSection" class="recent-section" aria-label="Recently uploaded unorganised files" hidden>
-      <!-- Populated dynamically -->
-    </section>
 
     <!-- Empty State -->
     <section id="emptyState" class="empty-state" hidden aria-live="polite">
@@ -159,6 +279,9 @@
   <footer class="site-footer">
     <div class="container footer-inner">
       <p id="storageNotice" class="footer-storage" hidden></p>
+      <p class="footer-disclaimer">
+        Disclaimer: This is not an official website, nor is it officially maintained by University Institute of Technology, Burdwan University (UIT BU).
+      </p>
       <p>&copy; 2026 Roll No 56 — Everything is copyrighted to Roll No 56.</p>
     </div>
   </footer>
@@ -298,7 +421,97 @@
     </div>
   </div>
 
-  <!-- Subtle toast for placeholder links / refresh / share feedback -->
+  <!-- Live Document / PDF Preview Modal -->
+  <div id="previewModal" class="modal-backdrop preview-backdrop" hidden>
+    <div class="preview-modal" role="dialog" aria-modal="true" aria-labelledby="previewModalTitle">
+      <div class="preview-modal-header">
+        <div class="preview-modal-title-group">
+          <span id="previewFormatBadge" class="file-type-badge is-pdf">PDF</span>
+          <div class="preview-modal-meta-wrap">
+            <h2 id="previewModalTitle" class="preview-modal-title">Document Preview</h2>
+            <p id="previewModalMeta" class="preview-modal-meta"></p>
+          </div>
+        </div>
+        <div class="preview-modal-actions">
+          <a id="previewDownloadBtn" class="action-btn action-download" href="#" target="_blank" rel="noopener noreferrer nofollow" hidden>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+              <polyline points="7 10 12 15 17 10"></polyline>
+              <line x1="12" y1="15" x2="12" y2="3"></line>
+            </svg>
+            <span class="action-label">Download</span>
+          </a>
+          <a id="previewOpenBtn" class="action-btn preview-open-btn" href="#" target="_blank" rel="noopener noreferrer nofollow">
+            <span class="action-label">Open in Drive</span>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M7 17 17 7"></path>
+              <path d="M7 7h10v10"></path>
+            </svg>
+          </a>
+          <button type="button" id="closePreviewBtn" class="modal-close-btn" aria-label="Close preview">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M18 6 6 18"></path>
+              <path d="m6 6 12 12"></path>
+            </svg>
+          </button>
+        </div>
+      </div>
+
+      <div class="preview-frame-wrap">
+        <div id="previewLoading" class="preview-loading" aria-live="polite">
+          <div class="preview-spinner" aria-hidden="true"></div>
+          <span>Loading live preview…</span>
+        </div>
+        <iframe
+          id="previewIframe"
+          class="preview-iframe"
+          title="Live document preview"
+          sandbox="allow-scripts allow-same-origin allow-popups"
+          referrerpolicy="no-referrer"
+          allow="fullscreen"
+        ></iframe>
+      </div>
+    </div>
+  </div>
+
+  <!-- Install as Web App Popup -->
+  <aside id="installBanner" class="install-banner" aria-label="Install app" hidden>
+    <div class="install-banner-left">
+      <span class="install-logo-wrap" aria-hidden="true">
+        <img src="Logo_of_UIT.png" alt="" class="logo-img" />
+      </span>
+      <div class="install-text">
+        <p class="install-title">Install as Web App</p>
+        <p class="install-desc" id="installDesc">Get quick 1-tap access to notes &amp; PYQs.</p>
+      </div>
+    </div>
+    <div class="install-actions">
+      <button type="button" id="installAppBtn" class="install-btn">Install</button>
+      <button type="button" id="dismissInstallBtn" class="modal-close-btn install-close-btn" aria-label="Dismiss install prompt">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M18 6 6 18"></path>
+          <path d="m6 6 12 12"></path>
+        </svg>
+      </button>
+    </div>
+  </aside>
+
+  <!-- Subtle Floating WhatsApp Maintainer Button -->
+  <a
+    href="https://wa.me/918535819091?text=Hi%20Roll%20No%2056%2C%20regarding%20the%20UIT%20BU%20CSE%20Notes%20directory%3A%20"
+    target="_blank"
+    rel="noopener noreferrer nofollow"
+    class="wa-fab"
+    aria-label="DM the maintainer on WhatsApp"
+    title="DM the maintainer on WhatsApp"
+  >
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"></path>
+    </svg>
+    <span class="wa-fab-label">DM maintainer</span>
+  </a>
+
+  <!-- Subtle toast -->
   <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
 
   <script src="config.js"></script>
