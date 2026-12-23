@@ -1,6 +1,7 @@
 /**
- * Cloudflare Worker: Serves static frontend assets (from ./public)
- * and proxies GET /api/directory?dept=CSE securely to Google Apps Script.
+ * Cloudflare Worker: Serves static frontend assets (from ./public),
+ * proxies GET /api/directory?dept=CSE, and handles secure POST /api/upload
+ * into Google Drive's "RECENTLY UPLOADED (UNORGANISED)" folder.
  *
  * Configure these encrypted Secrets in Cloudflare:
  *   Worker -> Settings -> Variables and Secrets -> Add (Type: Secret):
@@ -12,6 +13,48 @@ const DEPT_REGEX = /^[A-Za-z0-9 _-]{1,32}$/;
 const ALLOWED_LINK_HOSTS = new Set(["drive.google.com", "docs.google.com"]);
 const EDGE_CACHE_TTL_SECONDS = 120;
 const REFRESH_COOLDOWN_SECONDS = 15;
+const UPLOAD_COOLDOWN_SECONDS = 8;
+const MAX_UPLOAD_BYTES = 6 * 1024 * 1024; // 6 MB decoded limit
+const MAX_REQUEST_BODY_BYTES = 9 * 1024 * 1024; // ~6 MB base64 + JSON envelope
+
+const ALLOWED_TYPES = {
+  // Safe raster images (SVG excluded for XSS safety)
+  jpg: ["image/jpeg"],
+  jpeg: ["image/jpeg"],
+  png: ["image/png"],
+  webp: ["image/webp"],
+  gif: ["image/gif"],
+  bmp: ["image/bmp", "image/x-ms-bmp"],
+  tif: ["image/tiff"],
+  tiff: ["image/tiff"],
+  avif: ["image/avif"],
+  heic: ["image/heic", "image/heif"],
+  heif: ["image/heif", "image/heic"],
+  // Safe documents
+  pdf: ["application/pdf"],
+  doc: ["application/msword", "application/octet-stream"],
+  docx: [
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    "application/octet-stream",
+  ],
+  ppt: ["application/vnd.ms-powerpoint", "application/octet-stream"],
+  pptx: [
+    "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+    "application/octet-stream",
+  ],
+  xls: ["application/vnd.ms-excel", "application/octet-stream"],
+  xlsx: [
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    "application/octet-stream",
+  ],
+  odt: ["application/vnd.oasis.opendocument.text"],
+  odp: ["application/vnd.oasis.opendocument.presentation"],
+  ods: ["application/vnd.oasis.opendocument.spreadsheet"],
+  rtf: ["application/rtf", "text/rtf"],
+  txt: ["text/plain"],
+  md: ["text/markdown", "text/plain"],
+  csv: ["text/csv", "application/csv", "text/plain"],
+};
 
 export default {
   async fetch(request, env, ctx) {
@@ -19,6 +62,10 @@ export default {
 
     if (url.pathname === "/api/directory") {
       return handleDirectoryRequest(request, env, ctx, url);
+    }
+
+    if (url.pathname === "/api/upload") {
+      return handleUploadRequest(request, env, ctx, url);
     }
 
     if (url.pathname.startsWith("/api/")) {
@@ -29,33 +76,36 @@ export default {
   },
 };
 
+function getValidatedUpstreamUrl(env) {
+  const appsScriptUrl = String(env.APPS_SCRIPT_URL || "").trim();
+  const appsScriptSecret = String(env.APPS_SCRIPT_SECRET || "").trim();
+
+  if (!appsScriptUrl || !appsScriptSecret) {
+    return { error: "Backend is not configured. Add APPS_SCRIPT_URL and APPS_SCRIPT_SECRET as Secrets in Cloudflare Worker Settings.", status: 503 };
+  }
+
+  try {
+    const upstreamUrl = new URL(appsScriptUrl);
+    if (
+      upstreamUrl.protocol !== "https:" ||
+      upstreamUrl.hostname !== "script.google.com"
+    ) {
+      return { error: "Invalid backend configuration", status: 500 };
+    }
+    return { upstreamUrl, appsScriptSecret };
+  } catch {
+    return { error: "Invalid backend configuration", status: 500 };
+  }
+}
+
 async function handleDirectoryRequest(request, env, ctx, reqUrl) {
   if (request.method !== "GET") {
     return jsonError("Method not allowed", 405, { Allow: "GET" });
   }
 
-  const appsScriptUrl = String(env.APPS_SCRIPT_URL || "").trim();
-  const appsScriptSecret = String(env.APPS_SCRIPT_SECRET || "").trim();
-
-  if (!appsScriptUrl || !appsScriptSecret) {
-    return jsonError(
-      "Backend is not configured. Add APPS_SCRIPT_URL and APPS_SCRIPT_SECRET as Secrets in Cloudflare Worker Settings.",
-      503
-    );
-  }
-
-  // Ensure configured URL is strictly a Google Apps Script HTTPS endpoint (prevents SSRF)
-  let upstreamUrl;
-  try {
-    upstreamUrl = new URL(appsScriptUrl);
-    if (
-      upstreamUrl.protocol !== "https:" ||
-      upstreamUrl.hostname !== "script.google.com"
-    ) {
-      return jsonError("Invalid backend configuration", 500);
-    }
-  } catch {
-    return jsonError("Invalid backend configuration", 500);
+  const config = getValidatedUpstreamUrl(env);
+  if (config.error) {
+    return jsonError(config.error, config.status);
   }
 
   const dept = (reqUrl.searchParams.get("dept") || "CSE").trim();
@@ -64,8 +114,6 @@ async function handleDirectoryRequest(request, env, ctx, reqUrl) {
   }
 
   const wantsRefresh = reqUrl.searchParams.get("refresh") === "1";
-
-  // Edge cache key (normalized so arbitrary query params can't bypass cache)
   const cache = caches.default;
   const cacheKeyUrl = new URL(reqUrl.origin + "/api/directory");
   cacheKeyUrl.searchParams.set("dept", dept.toUpperCase());
@@ -80,17 +128,16 @@ async function handleDirectoryRequest(request, env, ctx, reqUrl) {
     }
   }
 
-  // Call Apps Script over POST with the secret inside the JSON body (never in URL logs)
   let upstreamResponse;
   try {
-    upstreamResponse = await fetch(upstreamUrl.toString(), {
+    upstreamResponse = await fetch(config.upstreamUrl.toString(), {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
         Accept: "application/json",
       },
       body: JSON.stringify({
-        token: appsScriptSecret,
+        token: config.appsScriptSecret,
         dept,
         refresh: wantsRefresh,
       }),
@@ -121,7 +168,6 @@ async function handleDirectoryRequest(request, env, ctx, reqUrl) {
     return jsonError("Unable to load directory", 502);
   }
 
-  // Strict allowlist sanitization: drop any unexpected fields, folder URLs, or non-Google links
   const sanitized = sanitizePayload(rawPayload, dept);
   const response = new Response(JSON.stringify(sanitized), {
     status: 200,
@@ -141,6 +187,270 @@ async function handleDirectoryRequest(request, env, ctx, reqUrl) {
   }
 
   return response;
+}
+
+async function handleUploadRequest(request, env, ctx, reqUrl) {
+  if (request.method !== "POST") {
+    return jsonError("Method not allowed", 405, { Allow: "POST" });
+  }
+
+  // Same-origin CSRF guard
+  const origin = request.headers.get("Origin");
+  if (origin && origin !== reqUrl.origin) {
+    return jsonError("Forbidden origin", 403);
+  }
+
+  const config = getValidatedUpstreamUrl(env);
+  if (config.error) {
+    return jsonError(config.error, config.status);
+  }
+
+  // Reject oversized requests before reading the body
+  const contentLength = Number(request.headers.get("Content-Length") || "0");
+  if (contentLength > MAX_REQUEST_BODY_BYTES) {
+    return jsonError("File exceeds the 6 MB upload limit after compression.", 413);
+  }
+
+  // Per-IP cooldown guard (helps prevent spam uploads)
+  const clientIp = request.headers.get("CF-Connecting-IP") || "unknown";
+  const cache = caches.default;
+  const rateKey = new Request(`${reqUrl.origin}/__rate/upload/${encodeURIComponent(clientIp)}`, {
+    method: "GET",
+  });
+  const recentUpload = await cache.match(rateKey);
+  if (recentUpload) {
+    return jsonError(
+      `Please wait ${UPLOAD_COOLDOWN_SECONDS} seconds before uploading another file.`,
+      429
+    );
+  }
+
+  let bodyText;
+  try {
+    bodyText = await request.text();
+  } catch {
+    return jsonError("Could not read upload body", 400);
+  }
+
+  if (bodyText.length > MAX_REQUEST_BODY_BYTES) {
+    return jsonError("File exceeds the 6 MB upload limit after compression.", 413);
+  }
+
+  let payload;
+  try {
+    payload = JSON.parse(bodyText);
+  } catch {
+    return jsonError("Invalid upload JSON", 400);
+  }
+
+  const safeName = sanitizeFileName(payload && payload.fileName);
+  const extMatch = safeName.match(/\.([a-z0-9]+)$/i);
+  if (!extMatch) {
+    return jsonError("Unsupported file type.", 400);
+  }
+
+  const ext = extMatch[1].toLowerCase();
+  const allowedMimes = ALLOWED_TYPES[ext];
+  if (!allowedMimes) {
+    return jsonError("Only image and document files are allowed.", 400);
+  }
+
+  const rawMime = typeof payload.mimeType === "string" ? payload.mimeType.trim().toLowerCase() : "";
+  const safeMime = allowedMimes.includes(rawMime) ? rawMime : allowedMimes[0];
+  const dataBase64 = typeof payload.dataBase64 === "string" ? payload.dataBase64 : "";
+  const safeTag = cleanText(payload && payload.tag, 60);
+
+  if (!dataBase64) {
+    return jsonError("Empty file data.", 400);
+  }
+
+  let decodedBytes;
+  try {
+    decodedBytes = decodeBase64(dataBase64);
+  } catch {
+    return jsonError("Invalid base64 file data.", 400);
+  }
+
+  if (decodedBytes.length === 0) {
+    return jsonError("Uploaded file is empty.", 400);
+  }
+  if (decodedBytes.length > MAX_UPLOAD_BYTES) {
+    return jsonError("File exceeds the 6 MB upload limit after compression.", 413);
+  }
+
+  if (!matchesMagicBytes(ext, decodedBytes)) {
+    return jsonError("File contents do not match its file extension.", 400);
+  }
+
+  let upstreamResponse;
+  try {
+    upstreamResponse = await fetch(config.upstreamUrl.toString(), {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json",
+      },
+      body: JSON.stringify({
+        token: config.appsScriptSecret,
+        action: "upload",
+        fileName: safeName,
+        mimeType: safeMime,
+        dataBase64,
+        tag: safeTag,
+      }),
+      redirect: "follow",
+    });
+  } catch {
+    return jsonError("Upload service unavailable. Please try again.", 502);
+  }
+
+  let result;
+  try {
+    result = await upstreamResponse.json();
+  } catch {
+    return jsonError("Invalid response from upload service.", 502);
+  }
+
+  if (!upstreamResponse.ok || !result || result.error || !result.ok) {
+    return jsonError(
+      result && result.error ? String(result.error) : "Upload failed.",
+      502
+    );
+  }
+
+  // Record cooldown & invalidate cached directory so the new file shows immediately
+  const cooldownResp = new Response("1", {
+    headers: { "Cache-Control": `public, max-age=${UPLOAD_COOLDOWN_SECONDS}` },
+  });
+  const dirCacheKey = new Request(`${reqUrl.origin}/api/directory?dept=CSE`, {
+    method: "GET",
+  });
+
+  if (ctx && typeof ctx.waitUntil === "function") {
+    ctx.waitUntil(cache.put(rateKey, cooldownResp));
+    ctx.waitUntil(cache.delete(dirCacheKey));
+  } else {
+    await cache.put(rateKey, cooldownResp);
+    await cache.delete(dirCacheKey);
+  }
+
+  const sanitizedFile = sanitizeItems([result.file])[0] || null;
+  return new Response(JSON.stringify({ ok: true, file: sanitizedFile }), {
+    status: 200,
+    headers: {
+      "Content-Type": "application/json; charset=utf-8",
+      "Cache-Control": "no-store",
+      "X-Content-Type-Options": "nosniff",
+      "Referrer-Policy": "no-referrer",
+    },
+  });
+}
+
+function sanitizeFileName(rawName) {
+  const name = String(rawName || "")
+    .replace(/[\x00-\x1f\x7f]/g, "")
+    .replace(/[\/\\:*?"<>|]/g, "_")
+    .replace(/\.\.+/g, ".")
+    .trim();
+
+  const lastDot = name.lastIndexOf(".");
+  if (lastDot <= 0) return "";
+
+  const base =
+    name
+      .slice(0, lastDot)
+      .replace(/\./g, "_")
+      .replace(/\s+/g, " ")
+      .trim()
+      .slice(0, 80) || "upload";
+  const ext = name.slice(lastDot + 1).toLowerCase().replace(/[^a-z0-9]/g, "");
+  return `${base}.${ext}`;
+}
+
+function decodeBase64(b64) {
+  const binary = atob(b64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes;
+}
+
+function matchesMagicBytes(ext, bytes) {
+  const len = bytes.length;
+  const startsWith = (sig) => {
+    if (len < sig.length) return false;
+    for (let i = 0; i < sig.length; i++) {
+      if (bytes[i] !== sig[i]) return false;
+    }
+    return true;
+  };
+
+  switch (ext) {
+    case "pdf":
+      return startsWith([0x25, 0x50, 0x44, 0x46, 0x2d]);
+    case "jpg":
+    case "jpeg":
+      return startsWith([0xff, 0xd8, 0xff]);
+    case "png":
+      return startsWith([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    case "gif":
+      return startsWith([0x47, 0x49, 0x46, 0x38]);
+    case "webp":
+      return (
+        startsWith([0x52, 0x49, 0x46, 0x46]) &&
+        len >= 12 &&
+        bytes[8] === 0x57 &&
+        bytes[9] === 0x45 &&
+        bytes[10] === 0x42 &&
+        bytes[11] === 0x50
+      );
+    case "bmp":
+      return startsWith([0x42, 0x4d]);
+    case "tif":
+    case "tiff":
+      return (
+        startsWith([0x49, 0x49, 0x2a, 0x00]) ||
+        startsWith([0x4d, 0x4d, 0x00, 0x2a])
+      );
+    case "avif":
+    case "heic":
+    case "heif":
+      return (
+        len >= 12 &&
+        bytes[4] === 0x66 &&
+        bytes[5] === 0x74 &&
+        bytes[6] === 0x79 &&
+        bytes[7] === 0x70
+      );
+    case "docx":
+    case "pptx":
+    case "xlsx":
+    case "odt":
+    case "odp":
+    case "ods":
+      return (
+        startsWith([0x50, 0x4b, 0x03, 0x04]) ||
+        startsWith([0x50, 0x4b, 0x05, 0x06])
+      );
+    case "doc":
+    case "ppt":
+    case "xls":
+      return startsWith([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]);
+    case "rtf":
+      return startsWith([0x7b, 0x5c, 0x72, 0x74, 0x66]);
+    case "txt":
+    case "md":
+    case "csv": {
+      const checkLen = Math.min(len, 512);
+      for (let i = 0; i < checkLen; i++) {
+        if (bytes[i] === 0x00) return false;
+      }
+      return true;
+    }
+    default:
+      return false;
+  }
 }
 
 function sanitizePayload(payload, fallbackDept) {
@@ -177,6 +487,7 @@ function sanitizePayload(payload, fallbackDept) {
     department: cleanText(payload.department, 40) || fallbackDept,
     updatedAt: cleanText(payload.updatedAt, 40) || new Date().toISOString(),
     semesters,
+    recentlyUploaded: sanitizeItems(payload.recentlyUploaded),
   };
 }
 
@@ -194,6 +505,7 @@ function sanitizeItems(rawItems) {
       format: cleanText(item.format, 12),
       size: cleanText(item.size, 24),
       url: safeUrl,
+      updatedAt: cleanText(item.updatedAt, 40),
     });
   }
 

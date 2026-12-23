@@ -2,9 +2,22 @@
   const config = window.APP_CONFIG || {};
   const sampleData = Array.isArray(window.DIRECTORY_DATA) ? window.DIRECTORY_DATA : [];
   const apiEndpoint = String(config.API_ENDPOINT || "/api/directory").trim();
+  const uploadEndpoint = String(config.UPLOAD_ENDPOINT || "/api/upload").trim();
   const department = String(config.DEPARTMENT || "CSE").trim();
   const isFileProtocol = window.location.protocol === "file:";
   const ALLOWED_HOSTS = new Set(["drive.google.com", "docs.google.com"]);
+  const MAX_RAW_SELECT_BYTES = 25 * 1024 * 1024; // 25 MB before compression
+  const MAX_UPLOAD_BYTES = 6 * 1024 * 1024; // 6 MB after compression
+
+  const IMAGE_EXTS = new Set(["jpg", "jpeg", "png", "webp", "gif", "bmp", "tif", "tiff", "avif", "heic", "heif"]);
+  const COMPRESSIBLE_IMAGE_EXTS = new Set(["jpg", "jpeg", "png", "webp", "bmp"]);
+  const DOC_EXTS = new Set(["pdf", "doc", "docx", "ppt", "pptx", "xls", "xlsx", "odt", "odp", "ods", "rtf", "txt", "md", "csv"]);
+
+  const COMPRESSION_PRESETS = {
+    max: { maxEdge: 1650, webpQuality: 0.62, jpegQuality: 0.64, label: "Max compression" },
+    balanced: { maxEdge: 2000, webpQuality: 0.74, jpegQuality: 0.76, label: "Balanced" },
+    light: { maxEdge: 2560, webpQuality: 0.85, jpegQuality: 0.86, label: "High detail" },
+  };
 
   const setupBanner = document.getElementById("setupBanner");
   const searchInput = document.getElementById("searchInput");
@@ -18,15 +31,48 @@
   const errorText = document.getElementById("errorText");
   const retryBtn = document.getElementById("retryBtn");
   const directoryRoot = document.getElementById("directoryRoot");
+  const recentSection = document.getElementById("recentSection");
   const emptyState = document.getElementById("emptyState");
   const emptyTitle = document.getElementById("emptyTitle");
   const emptyText = document.getElementById("emptyText");
   const emptyResetBtn = document.getElementById("emptyResetBtn");
-  const footerText = document.getElementById("footerText");
+
+  // Upload modal elements
+  const uploadBtn = document.getElementById("uploadBtn");
+  const uploadModal = document.getElementById("uploadModal");
+  const closeUploadBtn = document.getElementById("closeUploadBtn");
+  const cancelUploadBtn = document.getElementById("cancelUploadBtn");
+  const dropZone = document.getElementById("dropZone");
+  const fileInput = document.getElementById("fileInput");
+  const compressionMode = document.getElementById("compressionMode");
+  const uploadTagInput = document.getElementById("uploadTagInput");
+  const uploadError = document.getElementById("uploadError");
+  const filePreviewCard = document.getElementById("filePreviewCard");
+  const imagePreviewThumb = document.getElementById("imagePreviewThumb");
+  const previewFileName = document.getElementById("previewFileName");
+  const previewStats = document.getElementById("previewStats");
+  const previewNote = document.getElementById("previewNote");
+  const submitUploadBtn = document.getElementById("submitUploadBtn");
+
+  // Share modal elements
+  const shareBtn = document.getElementById("shareBtn");
+  const shareModal = document.getElementById("shareModal");
+  const closeShareBtn = document.getElementById("closeShareBtn");
+  const sharePreview = document.getElementById("sharePreview");
+  const shareWhatsapp = document.getElementById("shareWhatsapp");
+  const shareTelegram = document.getElementById("shareTelegram");
+  const shareX = document.getElementById("shareX");
+  const shareLinkedin = document.getElementById("shareLinkedin");
+  const copyShareBtn = document.getElementById("copyShareBtn");
+  const nativeShareBtn = document.getElementById("nativeShareBtn");
   const toastEl = document.getElementById("toast");
+
+  const SHARE_MESSAGE =
+    "Stop begging the group chat for PDFs before exams 😅\nAll UIT Burdwan CSE Notes & PYQs in one clean, searchable place — made with ❤️ by Roll No 56!";
 
   const state = {
     semesters: [],
+    recentlyUploaded: [],
     updatedAt: "",
     query: "",
     type: "all", // "all" | "notes" | "pyqs"
@@ -37,12 +83,16 @@
   };
 
   let toastTimer = null;
+  let selectedRawFile = null;
+  let preparedUpload = null; // { fileName, mimeType, blob, previewUrl }
+  let activePreviewObjectUrl = "";
 
   const ICONS = {
     notes: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20"></path></svg>`,
     pyqs: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="16" y1="13" x2="8" y2="13"></line><line x1="16" y1="17" x2="8" y2="17"></line></svg>`,
     chevron: `<svg class="chevron-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"></polyline></svg>`,
     external: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 17 17 7"></path><path d="M7 7h10v10"></path></svg>`,
+    upload: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="17 8 12 3 7 8"></polyline><line x1="12" y1="3" x2="12" y2="15"></line></svg>`,
   };
 
   function escapeHtml(str) {
@@ -58,7 +108,14 @@
     return str.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   }
 
-  // Strictly allow only HTTPS links on trusted Google Drive / Docs domains
+  function formatBytes(bytes) {
+    const num = Number(bytes);
+    if (!num || num <= 0) return "0 B";
+    if (num < 1024) return `${num} B`;
+    if (num < 1024 * 1024) return `${Math.round(num / 1024)} KB`;
+    return `${(num / (1024 * 1024)).toFixed(2)} MB`;
+  }
+
   function sanitizeExternalUrl(rawUrl) {
     if (typeof rawUrl !== "string") return "";
     const trimmed = rawUrl.trim();
@@ -111,14 +168,13 @@
     clearTimeout(toastTimer);
     toastTimer = setTimeout(() => {
       toastEl.hidden = true;
-    }, 3200);
+    }, 3400);
   }
 
   function getPaperKey(semester, paper) {
     return `${semester.id || semester.title}::${paper.code}`;
   }
 
-  // Strip empty NOTES/PYQs, empty paper folders, and empty semesters
   function normalizeSemesters(rawSemesters) {
     if (!Array.isArray(rawSemesters)) return [];
     const cleaned = [];
@@ -212,6 +268,56 @@
     `;
   }
 
+  function renderRecentSection(rawQuery, terms) {
+    if (state.loading || state.error) {
+      recentSection.hidden = true;
+      recentSection.innerHTML = "";
+      return 0;
+    }
+
+    const matchedRecent = state.recentlyUploaded.filter((item) => {
+      if (!terms.length) return true;
+      return matchesAllTerms(
+        `recently uploaded unorganised ${item.title} ${item.tag || ""} ${item.format || ""}`,
+        terms
+      );
+    });
+
+    // When searching with no matches in recently uploaded, hide it cleanly.
+    // When NOT searching, always keep Recently Uploaded (Unorganised) visible to viewers!
+    if (terms.length > 0 && matchedRecent.length === 0) {
+      recentSection.hidden = true;
+      recentSection.innerHTML = "";
+      return 0;
+    }
+
+    const bodyContent = matchedRecent.length > 0
+      ? `<ul class="resource-list">${matchedRecent.map((item) => renderResourceItem(item, rawQuery)).join("")}</ul>`
+      : `<p class="recent-empty">No unorganised uploads yet. Have notes or PYQs to share? Click <strong>Upload</strong> to add them here!</p>`;
+
+    recentSection.hidden = false;
+    recentSection.innerHTML = `
+      <div class="recent-card">
+        <div class="recent-header">
+          <div class="recent-title-group">
+            <h2 class="recent-title">Recently Uploaded</h2>
+            <span class="recent-badge">Unorganised</span>
+            ${matchedRecent.length > 0 ? `<span class="subsection-count">${matchedRecent.length}</span>` : ""}
+          </div>
+          <button type="button" class="refresh-btn" data-open-upload="true">
+            ${ICONS.upload}
+            <span>Upload file</span>
+          </button>
+        </div>
+        <div class="recent-body">
+          ${bodyContent}
+        </div>
+      </div>
+    `;
+
+    return matchedRecent.length;
+  }
+
   function render() {
     clearSearchBtn.hidden = !state.query;
     loadingState.hidden = !state.loading;
@@ -221,6 +327,7 @@
 
     if (state.loading) {
       directoryRoot.innerHTML = "";
+      recentSection.hidden = true;
       emptyState.hidden = true;
       resultsStatus.textContent = "Loading notes…";
       return;
@@ -228,6 +335,7 @@
 
     if (state.error) {
       directoryRoot.innerHTML = "";
+      recentSection.hidden = true;
       emptyState.hidden = true;
       errorText.textContent = state.error;
       resultsStatus.textContent = "";
@@ -336,27 +444,23 @@
     });
 
     directoryRoot.innerHTML = semesterHtmlParts.join("");
+    const visibleRecentCount = renderRecentSection(rawQuery, terms);
 
-    const totalItems = totalVisibleNotes + totalVisiblePyqs;
-    const hasResults = semesterHtmlParts.length > 0;
-    emptyState.hidden = hasResults;
+    const totalItems = totalVisibleNotes + totalVisiblePyqs + visibleRecentCount;
+    const hasDirectoryResults = semesterHtmlParts.length > 0;
+    const hasAnyContent = hasDirectoryResults || visibleRecentCount > 0 || !isFiltering;
 
-    if (!hasResults) {
-      if (state.semesters.length === 0 && !isFiltering) {
-        emptyTitle.textContent = "No notes or PYQs uploaded yet";
-        emptyText.textContent =
-          "Empty folders are hidden automatically. Files will appear here as soon as they are uploaded.";
-        emptyResetBtn.hidden = true;
-      } else {
-        emptyTitle.textContent = "No matching notes or PYQs";
-        emptyText.textContent = rawQuery
-          ? `No notes or PYQs matched "${rawQuery}". Try another keyword or paper code.`
-          : "No items match the selected filter.";
-        emptyResetBtn.hidden = false;
-      }
+    emptyState.hidden = hasAnyContent;
+
+    if (!hasAnyContent) {
+      emptyTitle.textContent = "No matching notes or PYQs";
+      emptyText.textContent = rawQuery
+        ? `No notes or PYQs matched "${rawQuery}". Try another keyword or paper code.`
+        : "No items match the selected filter.";
+      emptyResetBtn.hidden = false;
       resultsStatus.textContent = state.isLiveMode && state.updatedAt ? formatSyncedStatus() : "";
     } else if (isFiltering) {
-      resultsStatus.textContent = `Showing ${totalItems} ${totalItems === 1 ? "result" : "results"} across ${totalVisiblePapers} ${totalVisiblePapers === 1 ? "paper" : "papers"}`;
+      resultsStatus.textContent = `Showing ${totalItems} ${totalItems === 1 ? "result" : "results"}`;
     } else if (state.isLiveMode && state.updatedAt) {
       resultsStatus.textContent = formatSyncedStatus();
     } else {
@@ -418,6 +522,7 @@
       }
 
       state.semesters = normalizeSemesters(payload.semesters || []);
+      state.recentlyUploaded = Array.isArray(payload.recentlyUploaded) ? payload.recentlyUploaded : [];
       state.updatedAt = payload.updatedAt || new Date().toISOString();
       state.loading = false;
       state.error = "";
@@ -436,29 +541,523 @@
     }
   }
 
+  /* ==========================================================================
+     Upload & Smart Readable Compression System
+     ========================================================================== */
+
+  function getFileExtension(fileName) {
+    const lastDot = String(fileName || "").lastIndexOf(".");
+    if (lastDot <= 0) return "";
+    return String(fileName).slice(lastDot + 1).toLowerCase();
+  }
+
+  function clearPreviewObjectUrl() {
+    if (activePreviewObjectUrl) {
+      URL.revokeObjectURL(activePreviewObjectUrl);
+      activePreviewObjectUrl = "";
+    }
+  }
+
+  function resetUploadState() {
+    selectedRawFile = null;
+    preparedUpload = null;
+    clearPreviewObjectUrl();
+    fileInput.value = "";
+    uploadTagInput.value = "";
+    uploadError.hidden = true;
+    uploadError.textContent = "";
+    filePreviewCard.hidden = true;
+    imagePreviewThumb.hidden = true;
+    imagePreviewThumb.removeAttribute("src");
+    submitUploadBtn.disabled = true;
+    submitUploadBtn.textContent = "Upload file";
+  }
+
+  function showUploadError(message) {
+    uploadError.textContent = message;
+    uploadError.hidden = false;
+    submitUploadBtn.disabled = true;
+  }
+
+  function openUploadModal() {
+    resetUploadState();
+    uploadModal.hidden = false;
+    dropZone.focus();
+  }
+
+  function closeUploadModal() {
+    uploadModal.hidden = true;
+    clearPreviewObjectUrl();
+    uploadBtn.focus();
+  }
+
+  async function verifyMagicBytesClient(ext, file) {
+    const headerBuf = await file.slice(0, 512).arrayBuffer();
+    const bytes = new Uint8Array(headerBuf);
+    const len = bytes.length;
+    const startsWith = (sig) => {
+      if (len < sig.length) return false;
+      for (let i = 0; i < sig.length; i++) {
+        if (bytes[i] !== sig[i]) return false;
+      }
+      return true;
+    };
+
+    switch (ext) {
+      case "pdf":
+        return startsWith([0x25, 0x50, 0x44, 0x46, 0x2d]);
+      case "jpg":
+      case "jpeg":
+        return startsWith([0xff, 0xd8, 0xff]);
+      case "png":
+        return startsWith([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+      case "gif":
+        return startsWith([0x47, 0x49, 0x46, 0x38]);
+      case "webp":
+        return (
+          startsWith([0x52, 0x49, 0x46, 0x46]) &&
+          len >= 12 &&
+          bytes[8] === 0x57 &&
+          bytes[9] === 0x45 &&
+          bytes[10] === 0x42 &&
+          bytes[11] === 0x50
+        );
+      case "bmp":
+        return startsWith([0x42, 0x4d]);
+      case "tif":
+      case "tiff":
+        return startsWith([0x49, 0x49, 0x2a, 0x00]) || startsWith([0x4d, 0x4d, 0x00, 0x2a]);
+      case "avif":
+      case "heic":
+      case "heif":
+        return len >= 12 && bytes[4] === 0x66 && bytes[5] === 0x74 && bytes[6] === 0x79 && bytes[7] === 0x70;
+      case "docx":
+      case "pptx":
+      case "xlsx":
+      case "odt":
+      case "odp":
+      case "ods":
+        return startsWith([0x50, 0x4b, 0x03, 0x04]) || startsWith([0x50, 0x4b, 0x05, 0x06]);
+      case "doc":
+      case "ppt":
+      case "xls":
+        return startsWith([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]);
+      case "rtf":
+        return startsWith([0x7b, 0x5c, 0x72, 0x74, 0x66]);
+      case "txt":
+      case "md":
+      case "csv":
+        for (let i = 0; i < Math.min(len, 512); i++) {
+          if (bytes[i] === 0x00) return false;
+        }
+        return true;
+      default:
+        return false;
+    }
+  }
+
+  function loadImageFromFile(file) {
+    return new Promise((resolve, reject) => {
+      const objUrl = URL.createObjectURL(file);
+      const img = new Image();
+      img.onload = () => {
+        URL.revokeObjectURL(objUrl);
+        resolve(img);
+      };
+      img.onerror = () => {
+        URL.revokeObjectURL(objUrl);
+        reject(new Error("Could not decode image."));
+      };
+      img.src = objUrl;
+    });
+  }
+
+  function canvasToBlob(canvas, mimeType, quality) {
+    return new Promise((resolve) => {
+      canvas.toBlob((blob) => resolve(blob), mimeType, quality);
+    });
+  }
+
+  async function compressImageSmart(file, presetKey) {
+    const preset = COMPRESSION_PRESETS[presetKey] || COMPRESSION_PRESETS.balanced;
+    const img = await loadImageFromFile(file);
+
+    const origW = img.naturalWidth || img.width;
+    const origH = img.naturalHeight || img.height;
+    const longEdge = Math.max(origW, origH);
+    const scale = longEdge > preset.maxEdge ? preset.maxEdge / longEdge : 1;
+    const targetW = Math.max(1, Math.round(origW * scale));
+    const targetH = Math.max(1, Math.round(origH * scale));
+
+    const canvas = document.createElement("canvas");
+    canvas.width = targetW;
+    canvas.height = targetH;
+    const ctx = canvas.getContext("2d");
+    ctx.fillStyle = "#ffffff";
+    ctx.fillRect(0, 0, targetW, targetH);
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = "high";
+    ctx.drawImage(img, 0, 0, targetW, targetH);
+
+    // Prefer WebP (smaller + sharper text than JPEG); fall back to JPEG automatically
+    let blob = await canvasToBlob(canvas, "image/webp", preset.webpQuality);
+    let outExt = "webp";
+    let outMime = "image/webp";
+
+    if (!blob || blob.type !== "image/webp") {
+      blob = await canvasToBlob(canvas, "image/jpeg", preset.jpegQuality);
+      outExt = "jpg";
+      outMime = "image/jpeg";
+    }
+
+    // Extra readability-safe step if still above the 6 MB server limit
+    if (blob && blob.size > MAX_UPLOAD_BYTES) {
+      const tighterQuality = outMime === "image/webp" ? 0.5 : 0.52;
+      const smallerBlob = await canvasToBlob(canvas, outMime, tighterQuality);
+      if (smallerBlob) {
+        blob = smallerBlob;
+      }
+    }
+
+    if (!blob || blob.size >= file.size) {
+      return {
+        blob: file,
+        fileName: file.name,
+        mimeType: file.type || "image/jpeg",
+        compressed: false,
+        origDims: `${origW}×${origH}`,
+        newDims: `${origW}×${origH}`,
+      };
+    }
+
+    const baseName = file.name.replace(/\.[^.]+$/, "");
+    return {
+      blob,
+      fileName: `${baseName}.${outExt}`,
+      mimeType: outMime,
+      compressed: true,
+      origDims: `${origW}×${origH}`,
+      newDims: `${targetW}×${targetH}`,
+    };
+  }
+
+  async function processSelectedFile(file) {
+    uploadError.hidden = true;
+    filePreviewCard.hidden = true;
+    imagePreviewThumb.hidden = true;
+    clearPreviewObjectUrl();
+    preparedUpload = null;
+    submitUploadBtn.disabled = true;
+
+    if (!file) return;
+
+    const ext = getFileExtension(file.name);
+    if (!IMAGE_EXTS.has(ext) && !DOC_EXTS.has(ext)) {
+      selectedRawFile = null;
+      showUploadError(
+        `".${ext || "unknown"}" files are not allowed. Upload only images (JPG, PNG, WebP, GIF, BMP, TIFF, AVIF, HEIC) or documents (PDF, DOC/DOCX, PPT/PPTX, XLS/XLSX, ODT/ODP/ODS, RTF, TXT, MD, CSV).`
+      );
+      return;
+    }
+
+    if (file.size === 0) {
+      selectedRawFile = null;
+      showUploadError("This file is empty.");
+      return;
+    }
+
+    if (file.size > MAX_RAW_SELECT_BYTES) {
+      selectedRawFile = null;
+      showUploadError("File is too large (max 25 MB before compression).");
+      return;
+    }
+
+    const validHeader = await verifyMagicBytesClient(ext, file);
+    if (!validHeader) {
+      selectedRawFile = null;
+      showUploadError("File contents do not match its file extension. Please pick a valid image or document.");
+      return;
+    }
+
+    selectedRawFile = file;
+    submitUploadBtn.textContent = "Optimizing…";
+
+    try {
+      let outBlob = file;
+      let outName = file.name;
+      let outMime = file.type || "application/octet-stream";
+      let note = "";
+      let statsText = "";
+
+      if (COMPRESSIBLE_IMAGE_EXTS.has(ext)) {
+        const result = await compressImageSmart(file, compressionMode.value);
+        outBlob = result.blob;
+        outName = result.fileName;
+        outMime = result.mimeType;
+
+        const savedPct = result.compressed
+          ? Math.round((1 - outBlob.size / file.size) * 100)
+          : 0;
+
+        statsText = result.compressed
+          ? `${formatBytes(file.size)} → ${formatBytes(outBlob.size)} (−${savedPct}%)`
+          : `${formatBytes(file.size)} (original kept — already compact)`;
+        note = result.compressed
+          ? `Resized ${result.origDims} → ${result.newDims} · converted to ${outName.split(".").pop().toUpperCase()} for crisp readability`
+          : `Dimensions ${result.origDims} kept intact`;
+
+        activePreviewObjectUrl = URL.createObjectURL(outBlob);
+        imagePreviewThumb.src = activePreviewObjectUrl;
+        imagePreviewThumb.hidden = false;
+      } else if (IMAGE_EXTS.has(ext)) {
+        statsText = `${formatBytes(file.size)}`;
+        note = ext === "gif"
+          ? "Animated GIF kept intact so animation is preserved."
+          : `${ext.toUpperCase()} image kept intact (original format preserved).`;
+        activePreviewObjectUrl = URL.createObjectURL(file);
+        imagePreviewThumb.src = activePreviewObjectUrl;
+        imagePreviewThumb.hidden = false;
+      } else {
+        statsText = `${formatBytes(file.size)} · Lossless`;
+        note = "Document kept lossless so text, formulas & formatting remain 100% crisp and searchable.";
+      }
+
+      if (outBlob.size > MAX_UPLOAD_BYTES) {
+        showUploadError(
+          `File is ${formatBytes(outBlob.size)} after compression, which exceeds the 6 MB upload limit. Try "Max compression" or a smaller file.`
+        );
+        submitUploadBtn.textContent = "Upload file";
+        return;
+      }
+
+      preparedUpload = {
+        fileName: outName,
+        mimeType: outMime,
+        blob: outBlob,
+      };
+
+      previewFileName.textContent = outName;
+      previewStats.textContent = statsText;
+      previewNote.textContent = note;
+      filePreviewCard.hidden = false;
+      submitUploadBtn.disabled = false;
+      submitUploadBtn.textContent = "Upload file";
+    } catch {
+      showUploadError("Could not process this file. Please try another image or document.");
+      submitUploadBtn.textContent = "Upload file";
+    }
+  }
+
+  function blobToBase64(blob) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => {
+        const result = String(reader.result || "");
+        const commaIndex = result.indexOf(",");
+        resolve(commaIndex >= 0 ? result.slice(commaIndex + 1) : result);
+      };
+      reader.onerror = () => reject(new Error("Could not read file."));
+      reader.readAsDataURL(blob);
+    });
+  }
+
+  async function submitUpload() {
+    if (!preparedUpload) return;
+
+    if (isFileProtocol) {
+      showToast("Preview only — live uploads work once deployed on Cloudflare Workers.");
+      return;
+    }
+
+    submitUploadBtn.disabled = true;
+    submitUploadBtn.textContent = "Uploading…";
+    uploadError.hidden = true;
+
+    try {
+      const dataBase64 = await blobToBase64(preparedUpload.blob);
+      const response = await fetch(uploadEndpoint, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        credentials: "omit",
+        body: JSON.stringify({
+          fileName: preparedUpload.fileName,
+          mimeType: preparedUpload.mimeType,
+          dataBase64,
+          tag: uploadTagInput.value.trim(),
+        }),
+      });
+
+      const result = await response.json().catch(() => null);
+      if (!response.ok || !result || result.error || !result.ok) {
+        throw new Error(
+          result && result.error ? result.error : `Upload failed (HTTP ${response.status})`
+        );
+      }
+
+      if (result.file) {
+        state.recentlyUploaded.unshift(result.file);
+      }
+      state.updatedAt = new Date().toISOString();
+      closeUploadModal();
+      render();
+      showToast("Uploaded to Recently Uploaded (Unorganised)!");
+    } catch (err) {
+      showUploadError(err && err.message ? err.message : "Upload failed. Please try again.");
+      submitUploadBtn.disabled = false;
+      submitUploadBtn.textContent = "Upload file";
+    }
+  }
+
+  // Upload events
+  uploadBtn.addEventListener("click", openUploadModal);
+  closeUploadBtn.addEventListener("click", closeUploadModal);
+  cancelUploadBtn.addEventListener("click", closeUploadModal);
+  uploadModal.addEventListener("click", (event) => {
+    if (event.target === uploadModal) closeUploadModal();
+  });
+
+  recentSection.addEventListener("click", (event) => {
+    if (event.target.closest('[data-open-upload="true"]')) {
+      openUploadModal();
+    }
+  });
+
+  dropZone.addEventListener("click", () => fileInput.click());
+  dropZone.addEventListener("keydown", (event) => {
+    if (event.key === "Enter" || event.key === " ") {
+      event.preventDefault();
+      fileInput.click();
+    }
+  });
+
+  dropZone.addEventListener("dragover", (event) => {
+    event.preventDefault();
+    dropZone.classList.add("is-dragover");
+  });
+  dropZone.addEventListener("dragleave", () => {
+    dropZone.classList.remove("is-dragover");
+  });
+  dropZone.addEventListener("drop", (event) => {
+    event.preventDefault();
+    dropZone.classList.remove("is-dragover");
+    const file = event.dataTransfer && event.dataTransfer.files && event.dataTransfer.files[0];
+    if (file) processSelectedFile(file);
+  });
+
+  fileInput.addEventListener("change", () => {
+    const file = fileInput.files && fileInput.files[0];
+    if (file) processSelectedFile(file);
+  });
+
+  compressionMode.addEventListener("change", () => {
+    if (selectedRawFile && COMPRESSIBLE_IMAGE_EXTS.has(getFileExtension(selectedRawFile.name))) {
+      processSelectedFile(selectedRawFile);
+    }
+  });
+
+  submitUploadBtn.addEventListener("click", submitUpload);
+
+  /* ==========================================================================
+     Share Modal Logic
+     ========================================================================== */
+
+  function getShareUrl() {
+    if (window.location.protocol === "http:" || window.location.protocol === "https:") {
+      return `${window.location.origin}${window.location.pathname}`;
+    }
+    return window.location.href;
+  }
+
+  function openShareModal() {
+    const shareUrl = getShareUrl();
+    const fullText = `${SHARE_MESSAGE}\n${shareUrl}`;
+
+    sharePreview.textContent = SHARE_MESSAGE;
+    shareWhatsapp.href = `https://wa.me/?text=${encodeURIComponent(fullText)}`;
+    shareTelegram.href = `https://t.me/share/url?url=${encodeURIComponent(shareUrl)}&text=${encodeURIComponent(SHARE_MESSAGE)}`;
+    shareX.href = `https://twitter.com/intent/tweet?text=${encodeURIComponent(SHARE_MESSAGE)}&url=${encodeURIComponent(shareUrl)}`;
+    shareLinkedin.href = `https://www.linkedin.com/sharing/share-offsite/?url=${encodeURIComponent(shareUrl)}`;
+    nativeShareBtn.hidden = typeof navigator.share !== "function";
+
+    shareModal.hidden = false;
+    closeShareBtn.focus();
+  }
+
+  function closeShareModal() {
+    shareModal.hidden = true;
+    shareBtn.focus();
+  }
+
+  async function copyShareText() {
+    const fullText = `${SHARE_MESSAGE}\n${getShareUrl()}`;
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(fullText);
+      } else {
+        const helper = document.createElement("textarea");
+        helper.value = fullText;
+        helper.setAttribute("readonly", "");
+        helper.style.position = "fixed";
+        helper.style.opacity = "0";
+        document.body.appendChild(helper);
+        helper.select();
+        document.execCommand("copy");
+        document.body.removeChild(helper);
+      }
+      showToast("Copied! Go bless the group chat.");
+    } catch {
+      showToast("Could not copy automatically — please copy the link manually.");
+    }
+  }
+
+  shareBtn.addEventListener("click", openShareModal);
+  closeShareBtn.addEventListener("click", closeShareModal);
+
+  shareModal.addEventListener("click", (event) => {
+    if (event.target === shareModal) {
+      closeShareModal();
+    }
+  });
+
+  copyShareBtn.addEventListener("click", copyShareText);
+
+  nativeShareBtn.addEventListener("click", async () => {
+    if (typeof navigator.share !== "function") return;
+    try {
+      await navigator.share({
+        title: "UIT Burdwan — CSE Notes & PYQs",
+        text: SHARE_MESSAGE,
+        url: getShareUrl(),
+      });
+    } catch {
+      // User dismissed share sheet
+    }
+  });
+
+  /* ==========================================================================
+     Directory Events & Init
+     ========================================================================== */
+
   function init() {
     if (isFileProtocol) {
       state.isLiveMode = false;
       setupBanner.hidden = false;
-      footerText.textContent = "CSE Notes & PYQs Directory · Local preview";
       state.semesters = normalizeSemesters(sampleData);
+      state.recentlyUploaded = [];
       renderQuickNav(state.semesters);
       render();
       return;
     }
 
     setupBanner.hidden = true;
-    footerText.textContent = "CSE Notes & PYQs Directory";
     loadDirectory();
   }
 
-  // Event: Search input
   searchInput.addEventListener("input", (event) => {
     state.query = event.target.value;
     render();
   });
 
-  // Event: Clear search button
   clearSearchBtn.addEventListener("click", () => {
     state.query = "";
     searchInput.value = "";
@@ -466,10 +1065,8 @@
     searchInput.focus();
   });
 
-  // Event: Empty state reset
   emptyResetBtn.addEventListener("click", resetFilters);
 
-  // Event: Refresh / Retry buttons
   refreshBtn.addEventListener("click", () => {
     if (state.isLiveMode && !state.loading) {
       loadDirectory({ forceRefresh: true });
@@ -482,7 +1079,6 @@
     }
   });
 
-  // Event: Type filter tabs
   filterBtns.forEach((btn) => {
     btn.addEventListener("click", () => {
       const selected = btn.dataset.filter;
@@ -497,7 +1093,6 @@
     });
   });
 
-  // Event: Quick-jump paper code links
   quickNav.addEventListener("click", (event) => {
     const link = event.target.closest(".quick-link");
     if (!link) return;
@@ -532,7 +1127,6 @@
     }
   });
 
-  // Event: Collapse/expand paper cards & handle placeholder links
   directoryRoot.addEventListener("click", (event) => {
     const toggleBtn = event.target.closest("[data-toggle-key]");
     if (toggleBtn) {
@@ -551,21 +1145,40 @@
     if (placeholderLink) {
       event.preventDefault();
       const title = placeholderLink.dataset.title || "this file";
-      showToast(`Sample item "${title}" — connect Cloudflare Pages to load live files.`);
+      showToast(`Sample item "${title}" — connect Cloudflare Workers to load live files.`);
     }
   });
 
-  // Event: Keyboard shortcut "/" focuses search bar, "Escape" clears it
   document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape") {
+      if (!uploadModal.hidden) {
+        closeUploadModal();
+        return;
+      }
+      if (!shareModal.hidden) {
+        closeShareModal();
+        return;
+      }
+      if (document.activeElement === searchInput && state.query) {
+        state.query = "";
+        searchInput.value = "";
+        render();
+        return;
+      }
+    }
+
     const tag = document.activeElement?.tagName;
-    if (event.key === "/" && tag !== "INPUT" && tag !== "TEXTAREA") {
+    if (
+      event.key === "/" &&
+      uploadModal.hidden &&
+      shareModal.hidden &&
+      tag !== "INPUT" &&
+      tag !== "TEXTAREA" &&
+      tag !== "SELECT"
+    ) {
       event.preventDefault();
       searchInput.focus();
       searchInput.select();
-    } else if (event.key === "Escape" && document.activeElement === searchInput && state.query) {
-      state.query = "";
-      searchInput.value = "";
-      render();
     }
   });
 
