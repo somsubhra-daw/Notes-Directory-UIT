@@ -1,4 +1,4 @@
-const CACHE_NAME = "uit-bu-notes-v11";
+const CACHE_NAME = "uit-bu-notes-v12";
 const STATIC_ASSETS = [
   "/",
   "/index.html",
