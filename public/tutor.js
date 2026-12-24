@@ -44,7 +44,7 @@
   const tutorPageBadge = document.getElementById("tutorPageBadge");
   const textExtractStatus = document.getElementById("textExtractStatus");
   const clearChatBtn = document.getElementById("clearChatBtn");
-  const modeBtns = Array.from(document.querySelectorAll(".mode-btn"));
+  const modeBtns = Array.from(document.querySelectorAll(".quick-actions .mode-btn[data-mode]"));
   const scannedBanner = document.getElementById("scannedBanner");
   const chatFeed = document.getElementById("chatFeed");
   const chatForm = document.getElementById("chatForm");
@@ -66,6 +66,10 @@
   const videoStatusBar = document.getElementById("videoStatusBar");
   const videoStatusText = document.getElementById("videoStatusText");
   const videoCachedBadge = document.getElementById("videoCachedBadge");
+  const conceptsSection = document.getElementById("conceptsSection");
+  const conceptsTitle = document.getElementById("conceptsTitle");
+  const conceptsCacheBadge = document.getElementById("conceptsCacheBadge");
+  const conceptsChips = document.getElementById("conceptsChips");
   const videosList = document.getElementById("videosList");
 
   const videoModal = document.getElementById("videoModal");
@@ -104,6 +108,9 @@
     videosLoadedOnce: false,
     isLoadingVideos: false,
     videoCache: new Map(), // normalizedQuery -> { videos, cached, quotaExceeded, fallbackUrl, error, query }
+    conceptsCache: new Map(), // "note" | "page:<n>" -> { concepts, cached, scope, pageNum }
+    activeConcept: "",
+    pdfLoadPromise: null,
   };
 
   let toastTimer = null;
@@ -885,24 +892,207 @@
     if (aiTabPanel) aiTabPanel.hidden = target !== "ai";
     if (videosTabPanel) videosTabPanel.hidden = target !== "videos";
 
-    // Strict lazy-loading: only fetch YouTube videos the first time the tab is opened
+    // Strict lazy-loading: only analyze concepts & fetch videos the first time the tab is opened
     if (target === "videos" && !state.videosLoadedOnce) {
       state.videosLoadedOnce = true;
-      const initialQuery =
-        (videoSearchInput && videoSearchInput.value.trim()) ||
-        cleanNoteTitleForSearch(titleParam);
-      if (initialQuery) {
-        if (videoSearchInput && !videoSearchInput.value.trim()) {
-          videoSearchInput.value = initialQuery;
+      runConceptVideoSearch("note");
+    }
+  }
+
+  async function collectSampleTextForNote() {
+    if (state.isImageFile || !state.pdfDoc) {
+      return state.pageTexts.get(state.currentPage) || "";
+    }
+    const maxSamplePages = Math.min(state.totalPages, 4);
+    const pagesToRead = [];
+    for (let p = 1; p <= maxSamplePages; p++) pagesToRead.push(p);
+    if (!pagesToRead.includes(state.currentPage)) {
+      pagesToRead.push(state.currentPage);
+    }
+
+    const parts = [];
+    let totalLen = 0;
+    for (const pageNum of pagesToRead) {
+      if (!state.pageTexts.has(pageNum)) {
+        try {
+          const page = await state.pdfDoc.getPage(pageNum);
+          const tc = await page.getTextContent();
+          const joined = (tc.items || [])
+            .map((item) => item.str + (item.hasEOL ? "\n" : " "))
+            .join("")
+            .replace(/[ \t]+/g, " ")
+            .replace(/\n{3,}/g, "\n\n")
+            .trim();
+          state.pageTexts.set(pageNum, joined);
+        } catch {
+          state.pageTexts.set(pageNum, "");
         }
-        loadVideos(initialQuery);
-      } else {
-        renderVideoFallback(
-          "Enter a topic above",
-          "Type a subject or concept to find relevant YouTube lectures.",
-          "https://www.youtube.com/results?search_query=engineering+lecture+tutorial"
-        );
       }
+      const txt = state.pageTexts.get(pageNum) || "";
+      if (txt) {
+        const chunk = `[Page ${pageNum}]\n${txt}`;
+        parts.push(chunk);
+        totalLen += chunk.length;
+        if (totalLen >= 10000) break;
+      }
+    }
+    return parts.join("\n\n").slice(0, 12000);
+  }
+
+  function renderConceptChips(concepts, cached, scope, pageNum) {
+    if (!conceptsSection || !conceptsChips || !conceptsTitle || !conceptsCacheBadge) return;
+    if (!Array.isArray(concepts) || concepts.length === 0) {
+      conceptsSection.hidden = true;
+      conceptsChips.innerHTML = "";
+      return;
+    }
+
+    conceptsTitle.textContent =
+      scope === "page" ? `Page ${pageNum} core concepts (AI)` : "Core concepts (AI)";
+    conceptsCacheBadge.hidden = !cached;
+    conceptsChips.innerHTML = "";
+
+    concepts.forEach((concept) => {
+      const chip = document.createElement("button");
+      chip.type = "button";
+      chip.className = "concept-chip";
+      if (state.activeConcept.toLowerCase() === concept.toLowerCase()) {
+        chip.classList.add("is-active");
+      }
+      chip.textContent = concept;
+      chip.addEventListener("click", () => {
+        state.activeConcept = concept;
+        if (videoSearchInput) videoSearchInput.value = concept;
+        Array.from(conceptsChips.querySelectorAll(".concept-chip")).forEach((el) => {
+          el.classList.toggle("is-active", el.textContent === concept);
+        });
+        loadVideos(concept);
+      });
+      conceptsChips.appendChild(chip);
+    });
+
+    conceptsSection.hidden = false;
+  }
+
+  async function runConceptVideoSearch(scope = "note") {
+    if (state.isLoadingVideos) return;
+
+    const fallbackTitle = cleanNoteTitleForSearch(titleParam);
+    const pageNum = state.currentPage;
+    const cacheKey = scope === "page" ? `page:${pageNum}` : "note";
+
+    if (!FILE_ID_REGEX.test(fileId)) {
+      if (fallbackTitle) {
+        if (videoSearchInput) videoSearchInput.value = fallbackTitle;
+        loadVideos(fallbackTitle);
+      }
+      return;
+    }
+
+    // Reuse in-memory extracted concepts if already fetched in this tab session
+    if (state.conceptsCache.has(cacheKey)) {
+      const cached = state.conceptsCache.get(cacheKey);
+      const bestConcept = cached.concepts[0] || fallbackTitle;
+      state.activeConcept = cached.concepts[0] || "";
+      renderConceptChips(cached.concepts, cached.cached, scope, pageNum);
+      if (videoSearchInput && bestConcept) videoSearchInput.value = bestConcept;
+      if (bestConcept) loadVideos(bestConcept);
+      return;
+    }
+
+    state.isLoadingVideos = true;
+    setVideoButtonsDisabled(true);
+    if (videoStatusBar && videoStatusText && videoCachedBadge) {
+      videoStatusBar.hidden = false;
+      videoStatusText.textContent =
+        scope === "page"
+          ? `Analyzing Page ${pageNum} core concepts with Gemini…`
+          : "Analyzing notes for core concepts with Gemini…";
+      videoCachedBadge.hidden = true;
+    }
+    if (videosList) {
+      videosList.innerHTML = `<div class="msg-card msg-loading"><div class="preview-spinner" aria-hidden="true"></div><span>Identifying core concepts in your notes…</span></div>`;
+    }
+
+    // If the PDF is still downloading when the user taps Videos immediately, wait for it
+    if (!state.fileReady && state.pdfLoadPromise) {
+      try {
+        await state.pdfLoadPromise;
+      } catch {
+        // Proceed with title fallback below
+      }
+    }
+
+    let sampleText = "";
+    let pageImageBase64 = "";
+    if (state.fileReady) {
+      sampleText =
+        scope === "page"
+          ? state.pageTexts.get(pageNum) || ""
+          : await collectSampleTextForNote();
+      if (state.isImageFile || sampleText.trim().length < SCANNED_TEXT_THRESHOLD) {
+        pageImageBase64 = capturePageSnapshotBase64();
+      }
+    }
+
+    let concepts = [];
+    let conceptsCached = false;
+
+    if (sampleText || pageImageBase64) {
+      try {
+        const resp = await fetch("/api/video-concepts", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          credentials: "omit",
+          body: JSON.stringify({
+            fileId,
+            scope,
+            pageNum: scope === "page" ? pageNum : undefined,
+            noteTitle: fallbackTitle,
+            sampleText,
+            pageImageBase64: pageImageBase64 || undefined,
+          }),
+        });
+        const data = await resp.json().catch(() => null);
+        if (resp.ok && data && Array.isArray(data.concepts) && data.concepts.length > 0) {
+          concepts = data.concepts;
+          conceptsCached = Boolean(data.cached);
+          state.conceptsCache.set(cacheKey, {
+            concepts,
+            cached: conceptsCached,
+            scope,
+            pageNum,
+          });
+        }
+      } catch {
+        // Gracefully fall back to note title / page heading below
+      }
+    }
+
+    state.isLoadingVideos = false;
+    setVideoButtonsDisabled(false);
+
+    if (concepts.length > 0) {
+      state.activeConcept = concepts[0];
+      renderConceptChips(concepts, conceptsCached, scope, pageNum);
+      if (videoSearchInput) videoSearchInput.value = concepts[0];
+      await loadVideos(concepts[0]);
+      return;
+    }
+
+    // Fallback when Gemini is unavailable, rate-limited, or PDF has no readable content
+    const extractedHeading =
+      scope === "page" ? extractPageTopic(sampleText) : "";
+    const query = extractedHeading || fallbackTitle;
+    if (videoSearchInput && query) videoSearchInput.value = query;
+    if (query) {
+      await loadVideos(query);
+    } else {
+      renderVideoFallback(
+        "Enter a topic above",
+        "Type a subject or concept to find relevant YouTube lectures.",
+        "https://www.youtube.com/results?search_query=engineering+lecture+tutorial"
+      );
     }
   }
 
@@ -1197,24 +1387,23 @@
   if (videoSearchForm) {
     videoSearchForm.addEventListener("submit", (event) => {
       event.preventDefault();
-      loadVideos(videoSearchInput.value);
+      const q = videoSearchInput.value.trim();
+      state.activeConcept = q;
+      if (conceptsChips) {
+        Array.from(conceptsChips.querySelectorAll(".concept-chip")).forEach((el) => {
+          el.classList.toggle(
+            "is-active",
+            el.textContent.toLowerCase() === q.toLowerCase()
+          );
+        });
+      }
+      loadVideos(q);
     });
   }
 
   if (videoPageBtn) {
     videoPageBtn.addEventListener("click", () => {
-      const pageText = state.pageTexts.get(state.currentPage) || "";
-      const extracted = extractPageTopic(pageText);
-      const query = extracted || cleanNoteTitleForSearch(titleParam);
-      if (!extracted) {
-        showToast(
-          state.isImageFile
-            ? "Image note — searching using note title."
-            : "Scanned/empty page — searching using note title."
-        );
-      }
-      if (videoSearchInput) videoSearchInput.value = query;
-      loadVideos(query);
+      runConceptVideoSearch("page");
     });
   }
 
@@ -1248,5 +1437,5 @@
   if (videoSearchInput) {
     videoSearchInput.value = cleanNoteTitleForSearch(titleParam);
   }
-  loadPdf();
+  state.pdfLoadPromise = loadPdf();
 })();

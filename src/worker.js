@@ -4,6 +4,7 @@
  * and powers "Teach this PDF" via:
  *   - GET  /api/pdf?id=<FILE_ID>          (CORS-safe Google Drive PDF edge proxy)
  *   - POST /api/teach                     (Gemini Flash-Lite AI Tutor + optional KV cache)
+ *   - POST /api/video-concepts            (Gemini core concept extractor + 30d KV cache)
  *   - GET  /api/videos?id=<FILE_ID>&q=... (YouTube Data API v3 lecture finder + 14d KV cache)
  *
  * Configure encrypted Secrets in Cloudflare Worker Settings -> Variables and Secrets:
@@ -45,8 +46,20 @@ const FOLLOWUP_TTL_DAY = 86400;
 const KV_CACHE_TTL_SECONDS = 2592000; // 30 days
 const YT_CACHE_TTL_SECONDS = 1209600; // 14 days
 const MAX_VIDEO_QUERY_CHARS = 100;
+const MAX_CONCEPT_TEXT_CHARS = 12000;
+const MAX_CONCEPT_ITEMS = 5;
+const MAX_CONCEPT_PHRASE_CHARS = 60;
 const YOUTUBE_VIDEO_ID_REGEX = /^[A-Za-z0-9_-]{11}$/;
 const DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite";
+
+const CONCEPTS_SYSTEM_PROMPT = `You extract core study concepts from university lecture notes or exam questions (PYQs).
+
+STRICT RULES:
+1. Identify 3 to 5 distinct, specific, searchable academic concepts or topics actually present in the provided notes/questions.
+2. Each concept must be a concise noun phrase (2 to 6 words, no numbering, no generic words like "Notes", "Question", "Semester", "Midsem", "PYQ", or "PDF").
+3. Order them from most central/frequently tested to least.
+4. Reply with ONLY valid JSON in this exact format: {"concepts":["Concept One","Concept Two","Concept Three"]}
+5. Do NOT add markdown fences, explanations, or any text outside the JSON object.`;
 const PRESET_TEACH_MODES = new Set([
   "teach_page",
   "explain_simpler",
@@ -123,6 +136,10 @@ export default {
 
     if (url.pathname === "/api/teach" || url.pathname === "/teach") {
       return handleTeachRequest(request, env, ctx, url);
+    }
+
+    if (url.pathname === "/api/video-concepts" || url.pathname === "/video-concepts") {
+      return handleVideoConceptsRequest(request, env, ctx, url);
     }
 
     if (url.pathname === "/api/videos" || url.pathname === "/videos") {
@@ -386,26 +403,7 @@ async function handleTeachRequest(request, env, ctx, reqUrl) {
   }
 
   // Optional JPEG page snapshot for scanned / handwritten PDFs
-  let validatedImageBase64 = "";
-  if (typeof (payload && payload.pageImageBase64) === "string" && payload.pageImageBase64.trim()) {
-    const imgB64 = payload.pageImageBase64.trim();
-    if (imgB64.length <= Math.ceil((MAX_PAGE_IMAGE_BYTES * 4) / 3) + 64) {
-      try {
-        const imgBytes = decodeBase64(imgB64);
-        if (
-          imgBytes.length > 3 &&
-          imgBytes.length <= MAX_PAGE_IMAGE_BYTES &&
-          imgBytes[0] === 0xff &&
-          imgBytes[1] === 0xd8 &&
-          imgBytes[2] === 0xff
-        ) {
-          validatedImageBase64 = imgB64;
-        }
-      } catch {
-        validatedImageBase64 = "";
-      }
-    }
-  }
+  const validatedImageBase64 = extractValidatedJpegBase64(payload && payload.pageImageBase64);
 
   if (!pageText && !validatedImageBase64) {
     return jsonError(
@@ -724,6 +722,320 @@ async function writeTutorCache(env, key, value, ttlSeconds = KV_CACHE_TTL_SECOND
   } catch {
     // Gracefully ignore KV errors
   }
+}
+
+function extractValidatedJpegBase64(raw) {
+  if (typeof raw !== "string") return "";
+  const imgB64 = raw.trim();
+  if (!imgB64 || imgB64.length > Math.ceil((MAX_PAGE_IMAGE_BYTES * 4) / 3) + 64) {
+    return "";
+  }
+  try {
+    const imgBytes = decodeBase64(imgB64);
+    if (
+      imgBytes.length > 3 &&
+      imgBytes.length <= MAX_PAGE_IMAGE_BYTES &&
+      imgBytes[0] === 0xff &&
+      imgBytes[1] === 0xd8 &&
+      imgBytes[2] === 0xff
+    ) {
+      return imgB64;
+    }
+  } catch {
+    return "";
+  }
+  return "";
+}
+
+/* ==========================================================================
+   POST /api/video-concepts — Gemini Core Concept Extractor + 30d KV cache
+   ========================================================================== */
+
+async function handleVideoConceptsRequest(request, env, ctx, reqUrl) {
+  const cors = corsHeadersFor(request, env, reqUrl, "POST, OPTIONS");
+
+  if (request.method === "OPTIONS") {
+    return new Response(null, { status: 204, headers: cors });
+  }
+
+  if (request.method !== "POST") {
+    return jsonError("Method not allowed", 405, { Allow: "POST, OPTIONS", ...cors });
+  }
+
+  const origin = request.headers.get("Origin");
+  if (origin && !cors["Access-Control-Allow-Origin"]) {
+    return jsonError("Forbidden origin", 403);
+  }
+
+  let payload;
+  try {
+    const raw = await request.text();
+    if (raw.length > 2.5 * 1024 * 1024) {
+      return jsonError("Request payload is too large.", 413, cors);
+    }
+    payload = JSON.parse(raw);
+  } catch {
+    return jsonError("Invalid JSON request body.", 400, cors);
+  }
+
+  const fileId = cleanText(payload && payload.fileId, 80);
+  if (!FILE_ID_REGEX.test(fileId)) {
+    return jsonError("Invalid or missing fileId.", 400, cors);
+  }
+
+  const scope = payload && payload.scope === "page" ? "page" : "note";
+  const pageNum = Number(payload && payload.pageNum);
+  if (scope === "page" && (!Number.isInteger(pageNum) || pageNum < 1 || pageNum > 2000)) {
+    return jsonError("Invalid page number.", 400, cors);
+  }
+
+  const kvKey = scope === "page" ? `concepts_${fileId}_p${pageNum}` : `concepts_${fileId}`;
+
+  // 1. Check Cloudflare KV cache first (0 Gemini calls, never rate-limited!)
+  const cached = await readTutorCache(env, kvKey);
+  if (cached && Array.isArray(cached.concepts) && cached.concepts.length > 0) {
+    return jsonOk(
+      {
+        concepts: cached.concepts,
+        cached: true,
+        scope,
+      },
+      cors
+    );
+  }
+
+  const noteTitle = cleanText(payload && payload.noteTitle, 140);
+  const sampleText =
+    typeof (payload && payload.sampleText) === "string"
+      ? payload.sampleText.trim().slice(0, MAX_CONCEPT_TEXT_CHARS)
+      : "";
+  const validatedImageBase64 = extractValidatedJpegBase64(payload && payload.pageImageBase64);
+
+  if (!sampleText && !validatedImageBase64) {
+    return jsonOk(
+      {
+        concepts: [],
+        cached: false,
+        fallbackToTitle: true,
+        scope,
+      },
+      cors
+    );
+  }
+
+  const geminiApiKey = String(env.GEMINI_API_KEY || "").trim();
+  if (!geminiApiKey) {
+    return jsonOk(
+      {
+        concepts: [],
+        cached: false,
+        fallbackToTitle: true,
+        scope,
+        error: "GEMINI_API_KEY is not configured yet.",
+      },
+      cors
+    );
+  }
+
+  // 2. Lightweight per-IP burst cooldown on cache misses
+  const clientIp = request.headers.get("CF-Connecting-IP") || "unknown";
+  const cache = caches.default;
+  const rateKey = new Request(
+    `${reqUrl.origin}/__rate/concepts/${encodeURIComponent(clientIp)}`,
+    { method: "GET" }
+  );
+  const recentCall = await cache.match(rateKey);
+  if (recentCall) {
+    return jsonOk(
+      {
+        concepts: [],
+        cached: false,
+        fallbackToTitle: true,
+        scope,
+        error: "Please wait a few seconds before analyzing another note.",
+      },
+      cors
+    );
+  }
+
+  const contextLabel =
+    scope === "page" ? `PAGE ${pageNum} EXCERPT` : "LECTURE NOTES / QUESTIONS EXCERPT";
+  const titleLine = noteTitle ? `Document title: ${noteTitle}\n\n` : "";
+  const bodyBlock = sampleText
+    ? `--- ${contextLabel} ---\n${sampleText}\n--- END ---`
+    : `(Read the attached scanned/handwritten image to identify the core topics and exam concepts.)`;
+  const promptText = `${titleLine}List the 3 to 5 core concepts covered here for YouTube lecture search.\n\n${bodyBlock}`;
+
+  const inputPayload = validatedImageBase64
+    ? [
+        {
+          type: "image",
+          mime_type: "image/jpeg",
+          data: validatedImageBase64,
+        },
+        {
+          type: "text",
+          text: promptText,
+        },
+      ]
+    : promptText;
+
+  const model = cleanText(env.GEMINI_MODEL || "", 64) || DEFAULT_GEMINI_MODEL;
+
+  let geminiResp;
+  try {
+    geminiResp = await fetch(
+      "https://generativelanguage.googleapis.com/v1beta/interactions",
+      {
+        method: "POST",
+        headers: {
+          "x-goog-api-key": geminiApiKey,
+          "Content-Type": "application/json",
+          "Api-Revision": "2026-05-20",
+        },
+        body: JSON.stringify({
+          model,
+          system_instruction: CONCEPTS_SYSTEM_PROMPT,
+          input: inputPayload,
+          store: false,
+          generation_config: {
+            max_output_tokens: 220,
+          },
+        }),
+      }
+    );
+  } catch {
+    return jsonOk(
+      {
+        concepts: [],
+        cached: false,
+        fallbackToTitle: true,
+        scope,
+        error: "Could not reach Gemini API right now.",
+      },
+      cors
+    );
+  }
+
+  if (!geminiResp.ok) {
+    return jsonOk(
+      {
+        concepts: [],
+        cached: false,
+        fallbackToTitle: true,
+        scope,
+        error:
+          geminiResp.status === 429
+            ? "Gemini rate limit reached — falling back to note title."
+            : "Could not extract concepts right now.",
+      },
+      cors
+    );
+  }
+
+  let geminiData;
+  try {
+    geminiData = await geminiResp.json();
+  } catch {
+    return jsonOk(
+      { concepts: [], cached: false, fallbackToTitle: true, scope },
+      cors
+    );
+  }
+
+  const rawReply = extractInteractionText(geminiData);
+  const concepts = parseConceptsFromReply(rawReply);
+
+  if (concepts.length === 0) {
+    return jsonOk(
+      { concepts: [], cached: false, fallbackToTitle: true, scope },
+      cors
+    );
+  }
+
+  const cooldownResp = new Response("1", {
+    headers: { "Cache-Control": `public, max-age=${TEACH_BURST_COOLDOWN_SECONDS}` },
+  });
+  const cacheEntry = { concepts, model, createdAt: new Date().toISOString() };
+
+  if (ctx && typeof ctx.waitUntil === "function") {
+    ctx.waitUntil(cache.put(rateKey, cooldownResp));
+    ctx.waitUntil(writeTutorCache(env, kvKey, cacheEntry, KV_CACHE_TTL_SECONDS));
+  } else {
+    await cache.put(rateKey, cooldownResp);
+    await writeTutorCache(env, kvKey, cacheEntry, KV_CACHE_TTL_SECONDS);
+  }
+
+  return jsonOk(
+    {
+      concepts,
+      cached: false,
+      scope,
+    },
+    cors
+  );
+}
+
+function parseConceptsFromReply(rawText) {
+  const text = String(rawText || "").trim();
+  if (!text) return [];
+
+  let list = [];
+  const withoutFences = text
+    .replace(/^```(?:json)?\s*/i, "")
+    .replace(/\s*```$/i, "")
+    .trim();
+
+  // Attempt strict JSON parse first, then extract {...} object
+  const candidates = [withoutFences];
+  const braceMatch = withoutFences.match(/\{[\s\S]*\}/);
+  if (braceMatch && braceMatch[0] !== withoutFences) {
+    candidates.push(braceMatch[0]);
+  }
+
+  for (const candidate of candidates) {
+    try {
+      const parsed = JSON.parse(candidate);
+      if (parsed && Array.isArray(parsed.concepts)) {
+        list = parsed.concepts;
+        break;
+      }
+      if (Array.isArray(parsed)) {
+        list = parsed;
+        break;
+      }
+    } catch {
+      // Try next candidate
+    }
+  }
+
+  // Fallback: parse bulleted/comma-separated short phrases if model ignored JSON format
+  if (list.length === 0) {
+    list = withoutFences
+      .split(/\n+/)
+      .map((line) => line.replace(/^[-*•\d.)\]]+\s*/, "").trim())
+      .filter((line) => line.length >= 3 && line.length <= 65);
+  }
+
+  const out = [];
+  const seen = new Set();
+  for (const entry of list) {
+    if (typeof entry !== "string") continue;
+    const cleaned = entry
+      .replace(/[\x00-\x1f\x7f]/g, " ")
+      .replace(/^["'`]+|["'`.,:;]+$/g, "")
+      .replace(/\s+/g, " ")
+      .trim()
+      .slice(0, MAX_CONCEPT_PHRASE_CHARS);
+    if (cleaned.length < 3) continue;
+    const key = cleaned.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(cleaned);
+    if (out.length >= MAX_CONCEPT_ITEMS) break;
+  }
+
+  return out;
 }
 
 /* ==========================================================================

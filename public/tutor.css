@@ -1011,6 +1011,66 @@
   gap: 8px;
 }
 
+.concepts-section {
+  padding: 10px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  border-bottom: 1px solid var(--border);
+  background-color: var(--surface);
+  flex-shrink: 0;
+}
+
+.concepts-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.concepts-title {
+  font-size: 0.78rem;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  color: var(--gold-text);
+}
+
+.concepts-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.concept-chip {
+  padding: 5px 10px;
+  font-family: var(--font-sans);
+  font-size: 0.86rem;
+  font-weight: 700;
+  line-height: 1.2;
+  color: var(--text-secondary);
+  background-color: var(--surface-subtle);
+  border: 1px solid var(--border-strong);
+  border-radius: 999px;
+  cursor: pointer;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  text-align: left;
+  transition: border-color 0.15s ease, background-color 0.15s ease, color 0.15s ease;
+}
+
+.concept-chip:hover:not(.is-active) {
+  border-color: var(--gold-border);
+  background-color: var(--gold-soft);
+  color: var(--gold-text);
+}
+
+.concept-chip.is-active {
+  color: var(--gold-ink);
+  background-color: var(--gold);
+  border-color: var(--gold);
+}
+
 .video-status-bar {
   padding: 8px 14px;
   display: flex;
