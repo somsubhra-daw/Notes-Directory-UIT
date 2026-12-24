@@ -1,10 +1,13 @@
-const CACHE_NAME = "uit-bu-notes-v4";
+const CACHE_NAME = "uit-bu-notes-v5";
 const STATIC_ASSETS = [
   "/",
   "/index.html",
   "/styles.css",
   "/app.js",
   "/config.js",
+  "/tutor.html",
+  "/tutor.css",
+  "/tutor.js",
   "/Logo_of_UIT.png",
   "/icon-192.png",
   "/icon-512.png",

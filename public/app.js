@@ -83,6 +83,7 @@
   const previewFormatBadge = document.getElementById("previewFormatBadge");
   const previewModalTitle = document.getElementById("previewModalTitle");
   const previewModalMeta = document.getElementById("previewModalMeta");
+  const previewTeachBtn = document.getElementById("previewTeachBtn");
   const previewDownloadBtn = document.getElementById("previewDownloadBtn");
   const previewOpenBtn = document.getElementById("previewOpenBtn");
   const closePreviewBtn = document.getElementById("closePreviewBtn");
@@ -127,6 +128,7 @@
     close: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"></path><path d="m6 6 12 12"></path></svg>`,
     download: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>`,
     eye: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path><circle cx="12" cy="12" r="3"></circle></svg>`,
+    teach: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l1.912 5.813a2 2 0 0 0 1.275 1.275L21 12l-5.813 1.912a2 2 0 0 0-1.275 1.275L12 21l-1.912-5.813a2 2 0 0 0-1.275-1.275L3 12l5.813-1.912a2 2 0 0 0 1.275-1.275L12 3z"></path></svg>`,
   };
 
   function escapeHtml(str) {
@@ -188,6 +190,23 @@
           return `https://docs.google.com/spreadsheets/d/${id}/export?format=xlsx`;
         }
       }
+    } catch {
+      return "";
+    }
+    return "";
+  }
+
+  // Reliably extract Google Drive fileId from explicit item.fileId or fallback URL parsing
+  function extractDriveFileId(item, safeViewUrl) {
+    const rawId = item && typeof item.fileId === "string" ? item.fileId.trim() : "";
+    if (/^[A-Za-z0-9_-]{10,80}$/.test(rawId)) return rawId;
+    if (!safeViewUrl) return "";
+    try {
+      const parsed = new URL(safeViewUrl);
+      const idMatch = parsed.pathname.match(/\/d\/([A-Za-z0-9_-]{10,80})/);
+      if (idMatch && idMatch[1]) return idMatch[1];
+      const qId = parsed.searchParams.get("id") || "";
+      if (/^[A-Za-z0-9_-]{10,80}$/.test(qId)) return qId;
     } catch {
       return "";
     }
@@ -414,15 +433,24 @@
 
     if (safeUrl) {
       const previewUrl = buildPreviewUrl(safeUrl);
+      const fileId = extractDriveFileId(item, safeUrl);
+      const isPdf = fmt === "PDF";
+      const teachUrl =
+        isPdf && fileId
+          ? `tutor.html?id=${encodeURIComponent(fileId)}&title=${encodeURIComponent(item.title || "Lecture Notes")}`
+          : "";
+      const teachBtnHtml = teachUrl
+        ? `<a class="action-btn action-teach" href="${escapeHtml(teachUrl)}" aria-label="Teach this PDF: ${escapeHtml(item.title)}" title="Teach this PDF with AI">${ICONS.teach}<span class="action-label">Teach</span></a>`
+        : "";
       const downloadBtnHtml = downloadUrl
         ? `<a class="action-btn action-download" href="${escapeHtml(downloadUrl)}" target="_blank" rel="noopener noreferrer nofollow" aria-label="Download ${escapeHtml(item.title)}" title="Download">${ICONS.download}<span class="action-label">Download</span></a>`
         : "";
       const previewBtnHtml = previewUrl
-        ? `<button type="button" class="action-btn action-preview" data-preview-url="${escapeHtml(previewUrl)}" data-view-url="${escapeHtml(safeUrl)}" data-download-url="${escapeHtml(downloadUrl)}" data-title="${escapeHtml(item.title)}" data-format="${escapeHtml(fmt)}" data-meta="${escapeHtml([item.tag, item.format, item.size].filter(Boolean).join(" · "))}" aria-label="Preview ${escapeHtml(item.title)}" title="Live preview">${ICONS.eye}<span class="action-label">Preview</span></button>`
+        ? `<button type="button" class="action-btn action-preview" data-preview-url="${escapeHtml(previewUrl)}" data-view-url="${escapeHtml(safeUrl)}" data-download-url="${escapeHtml(downloadUrl)}" data-teach-url="${escapeHtml(teachUrl)}" data-title="${escapeHtml(item.title)}" data-format="${escapeHtml(fmt)}" data-meta="${escapeHtml([item.tag, item.format, item.size].filter(Boolean).join(" · "))}" aria-label="Preview ${escapeHtml(item.title)}" title="Live preview">${ICONS.eye}<span class="action-label">Preview</span></button>`
         : "";
 
       const titleMainHtml = previewUrl
-        ? `<button type="button" class="resource-main resource-main-btn" data-preview-url="${escapeHtml(previewUrl)}" data-view-url="${escapeHtml(safeUrl)}" data-download-url="${escapeHtml(downloadUrl)}" data-title="${escapeHtml(item.title)}" data-format="${escapeHtml(fmt)}" data-meta="${escapeHtml([item.tag, item.format, item.size].filter(Boolean).join(" · "))}">
+        ? `<button type="button" class="resource-main resource-main-btn" data-preview-url="${escapeHtml(previewUrl)}" data-view-url="${escapeHtml(safeUrl)}" data-download-url="${escapeHtml(downloadUrl)}" data-teach-url="${escapeHtml(teachUrl)}" data-title="${escapeHtml(item.title)}" data-format="${escapeHtml(fmt)}" data-meta="${escapeHtml([item.tag, item.format, item.size].filter(Boolean).join(" · "))}">
             ${badgeHtml}
             <div class="resource-info">
               <span class="resource-title">${highlightText(item.title, query)}</span>
@@ -442,6 +470,7 @@
           <div class="resource-item">
             ${titleMainHtml}
             <div class="resource-actions">
+              ${teachBtnHtml}
               ${previewBtnHtml}
               ${downloadBtnHtml}
               <a class="action-btn action-open" href="${escapeHtml(safeUrl)}" target="_blank" rel="noopener noreferrer nofollow" aria-label="Open ${escapeHtml(item.title)}" title="Open in Drive">
@@ -1471,6 +1500,16 @@
     previewModalTitle.textContent = triggerEl.dataset.title || "Document Preview";
     previewModalMeta.textContent = triggerEl.dataset.meta || "";
     previewOpenBtn.href = viewUrl || previewUrl;
+
+    if (previewTeachBtn) {
+      const teachUrl = triggerEl.dataset.teachUrl || "";
+      if (teachUrl && teachUrl.startsWith("tutor.html?")) {
+        previewTeachBtn.href = teachUrl;
+        previewTeachBtn.hidden = false;
+      } else {
+        previewTeachBtn.hidden = true;
+      }
+    }
 
     if (downloadUrl) {
       previewDownloadBtn.href = downloadUrl;

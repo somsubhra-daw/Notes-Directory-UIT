@@ -1,0 +1,216 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="referrer" content="no-referrer" />
+  <meta name="color-scheme" content="light dark" />
+  <meta name="theme-color" media="(prefers-color-scheme: light)" content="#fafafa" />
+  <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#050505" />
+  <title>Teach this PDF — University Institute of Technology · Burdwan University</title>
+  <link rel="icon" type="image/png" href="Logo_of_UIT.png" />
+  <link rel="apple-touch-icon" href="icon-192.png" />
+  <link rel="preload" href="fonts/ZenDots-Regular.ttf" as="font" type="font/ttf" crossorigin />
+  <link rel="preload" href="fonts/Genos-VariableFont_wght.ttf" as="font" type="font/ttf" crossorigin />
+  <link rel="stylesheet" href="styles.css" />
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" crossorigin="anonymous" />
+  <link rel="stylesheet" href="tutor.css" />
+</head>
+<body class="tutor-body">
+  <!-- Compact Tutor Navbar -->
+  <header class="tutor-header">
+    <div class="tutor-header-left">
+      <a href="index.html" class="icon-btn tutor-back-btn" aria-label="Back to notes directory" title="Back to directory">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="m15 18-6-6 6-6"></path>
+        </svg>
+      </a>
+      <span class="tutor-logo-wrap" aria-hidden="true">
+        <img src="Logo_of_UIT.png" alt="" class="logo-img" />
+      </span>
+      <div class="tutor-doc-meta">
+        <h1 id="docTitle" class="tutor-doc-title">Teach this PDF</h1>
+        <span class="tutor-badge">AI Tutor · Gemini</span>
+      </div>
+    </div>
+
+    <div class="tutor-header-right">
+      <button type="button" id="themeToggleBtn" class="icon-btn" aria-label="Toggle dark or light theme" title="Toggle theme">
+        <svg class="icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path>
+        </svg>
+        <svg class="icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="12" cy="12" r="5"></circle>
+          <line x1="12" y1="1" x2="12" y2="3"></line>
+          <line x1="12" y1="21" x2="12" y2="23"></line>
+          <line x1="4.22" y1="4.22" x2="5.64" y2="5.64"></line>
+          <line x1="18.36" y1="18.36" x2="19.78" y2="19.78"></line>
+          <line x1="1" y1="12" x2="3" y2="12"></line>
+          <line x1="21" y1="12" x2="23" y2="12"></line>
+          <line x1="4.22" y1="19.78" x2="5.64" y2="18.36"></line>
+          <line x1="18.36" y1="5.64" x2="19.78" y2="4.22"></line>
+        </svg>
+      </button>
+      <a id="downloadPdfLink" class="icon-btn" href="#" target="_blank" rel="noopener noreferrer nofollow" aria-label="Download PDF" title="Download PDF" hidden>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+          <polyline points="7 10 12 15 17 10"></polyline>
+          <line x1="12" y1="15" x2="12" y2="3"></line>
+        </svg>
+      </a>
+      <a id="openDriveLink" class="icon-btn" href="#" target="_blank" rel="noopener noreferrer nofollow" aria-label="Open in Google Drive" title="Open in Drive" hidden>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M7 17 17 7"></path>
+          <path d="M7 7h10v10"></path>
+        </svg>
+      </a>
+    </div>
+  </header>
+
+  <!-- Mobile Tab Switcher -->
+  <nav class="mobile-tabs" aria-label="Switch between PDF and Tutor">
+    <button type="button" class="mobile-tab-btn is-active" data-tab="pdf" aria-pressed="true">PDF</button>
+    <button type="button" class="mobile-tab-btn" data-tab="tutor" aria-pressed="false">AI Tutor</button>
+  </nav>
+
+  <!-- Split-Screen Workspace -->
+  <main id="tutorWorkspace" class="tutor-workspace" data-active-tab="pdf">
+    <!-- Left Pane: PDF Viewer -->
+    <section id="pdfPane" class="tutor-pane pdf-pane" aria-label="PDF Viewer">
+      <div class="pdf-toolbar">
+        <div class="pdf-nav-controls">
+          <button type="button" id="prevPageBtn" class="pdf-ctrl-btn" disabled aria-label="Previous page">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="m15 18-6-6 6-6"></path>
+            </svg>
+          </button>
+          <label class="page-indicator" aria-label="Current page number">
+            <input type="number" id="pageInput" class="page-input" min="1" value="1" disabled />
+            <span id="pageCountText">/ —</span>
+          </label>
+          <button type="button" id="nextPageBtn" class="pdf-ctrl-btn" disabled aria-label="Next page">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="m9 18 6-6-6-6"></path>
+            </svg>
+          </button>
+        </div>
+
+        <div class="pdf-zoom-controls">
+          <button type="button" id="zoomOutBtn" class="pdf-ctrl-btn" disabled aria-label="Zoom out" title="Zoom out">−</button>
+          <span id="zoomLabel" class="zoom-label">Fit</span>
+          <button type="button" id="zoomInBtn" class="pdf-ctrl-btn" disabled aria-label="Zoom in" title="Zoom in">+</button>
+          <button type="button" id="fitWidthBtn" class="pdf-ctrl-btn pdf-fit-btn" disabled title="Fit width">Fit</button>
+        </div>
+      </div>
+
+      <div id="pdfStage" class="pdf-stage">
+        <div id="pdfLoading" class="pdf-state-box">
+          <div class="preview-spinner" aria-hidden="true"></div>
+          <p id="pdfLoadingText">Loading PDF from Google Drive…</p>
+        </div>
+
+        <div id="pdfError" class="pdf-state-box pdf-error-box" hidden>
+          <p class="pdf-error-title">Could not open this PDF</p>
+          <p id="pdfErrorText" class="pdf-error-text"></p>
+          <a id="pdfFallbackDriveLink" class="portal-btn" href="#" target="_blank" rel="noopener noreferrer nofollow" hidden>
+            Open in Google Drive
+          </a>
+        </div>
+
+        <canvas id="pdfCanvas" class="pdf-canvas" hidden></canvas>
+      </div>
+    </section>
+
+    <!-- Resizable Splitter (Desktop only) -->
+    <div id="paneResizer" class="pane-resizer" role="separator" aria-orientation="vertical" aria-label="Resize PDF and Tutor panels" tabindex="0"></div>
+
+    <!-- Right Pane: AI Tutor -->
+    <section id="aiPane" class="tutor-pane ai-pane" aria-label="AI Tutor Panel">
+      <div class="tutor-status-bar">
+        <span id="tutorPageBadge" class="tutor-page-badge">Page 1</span>
+        <span id="textExtractStatus" class="text-extract-status">Waiting for PDF…</span>
+        <button type="button" id="clearChatBtn" class="text-link-btn" hidden>Clear chat</button>
+      </div>
+
+      <!-- Quick Action Mode Buttons -->
+      <div class="quick-actions" role="group" aria-label="Quick tutor actions">
+        <button type="button" class="mode-btn mode-primary" data-mode="teach_page" disabled>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"></path>
+            <path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"></path>
+          </svg>
+          <span>Teach This Page</span>
+        </button>
+        <button type="button" class="mode-btn" data-mode="explain_simpler" disabled>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="10"></circle>
+            <path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"></path>
+            <line x1="12" y1="17" x2="12.01" y2="17"></line>
+          </svg>
+          <span>Explain Simpler</span>
+        </button>
+        <button type="button" class="mode-btn" data-mode="step_by_step" disabled>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <line x1="8" y1="6" x2="21" y2="6"></line>
+            <line x1="8" y1="12" x2="21" y2="12"></line>
+            <line x1="8" y1="18" x2="21" y2="18"></line>
+            <line x1="3" y1="6" x2="3.01" y2="6"></line>
+            <line x1="3" y1="12" x2="3.01" y2="12"></line>
+            <line x1="3" y1="18" x2="3.01" y2="18"></line>
+          </svg>
+          <span>Step-by-Step</span>
+        </button>
+        <button type="button" class="mode-btn" data-mode="quiz_me" disabled>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M9 11l3 3L22 4"></path>
+            <path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"></path>
+          </svg>
+          <span>Quiz Me</span>
+        </button>
+      </div>
+
+      <!-- Scanned Page Notice -->
+      <div id="scannedBanner" class="scanned-banner" hidden>
+        Scanned/handwritten page detected — a crisp snapshot of this page will be sent to Gemini so it can read diagrams &amp; handwriting.
+      </div>
+
+      <!-- Chat Feed -->
+      <div id="chatFeed" class="chat-feed" aria-live="polite">
+        <div class="chat-welcome">
+          <p class="chat-welcome-title">Ready to study this page?</p>
+          <p class="chat-welcome-text">Click <strong>Teach This Page</strong> for a structured breakdown, or pick any quick mode above. Flip pages anytime using <code>←</code> / <code>→</code>.</p>
+        </div>
+      </div>
+
+      <!-- Follow-up Chat Input -->
+      <form id="chatForm" class="chat-form">
+        <textarea
+          id="chatInput"
+          class="chat-input"
+          rows="1"
+          maxlength="1000"
+          placeholder="Ask a doubt about this page… (Enter to send)"
+          disabled
+        ></textarea>
+        <button type="submit" id="sendChatBtn" class="send-btn" disabled aria-label="Send question">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <line x1="22" y1="2" x2="11" y2="13"></line>
+            <polygon points="22 2 15 22 11 13 2 9 22 2"></polygon>
+          </svg>
+        </button>
+      </form>
+      <p id="cooldownHint" class="cooldown-hint" hidden></p>
+    </section>
+  </main>
+
+  <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+
+  <!-- Libraries (pinned jsDelivr CDN, allowed by public/_headers CSP) -->
+  <script src="https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.min.js" crossorigin="anonymous"></script>
+  <script src="https://cdn.jsdelivr.net/npm/marked@12.0.2/marked.min.js" crossorigin="anonymous"></script>
+  <script src="https://cdn.jsdelivr.net/npm/dompurify@3.1.6/dist/purify.min.js" crossorigin="anonymous"></script>
+  <script src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js" crossorigin="anonymous"></script>
+  <script src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js" crossorigin="anonymous"></script>
+  <script src="tutor.js"></script>
+</body>
+</html>

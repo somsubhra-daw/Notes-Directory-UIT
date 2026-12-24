@@ -1,75 +1,60 @@
-# CSE Notes & PYQs Directory
+# University Institute of Technology · Burdwan University — CSE Notes & PYQs
 
-A simple, searchable directory for CSE notes and previous year question papers (PYQs), hardened for **GitHub + Cloudflare Workers (Static Assets) + Google Apps Script + Google Drive**.
+A fast, searchable directory for CSE notes and PYQs with **Live PDF Preview**, **Multi-file Upload & Readable Compression**, **Hall of Fame Contributors**, **PWA Support**, and an interactive split-screen **"Teach this PDF"** AI Tutor powered by the **Gemini API (free tier)** — hosted on a single **Cloudflare Worker with Static Assets**.
 
-## Project Layout
-
-```text
-├── public/              # Static frontend assets served by Cloudflare
-│   ├── index.html
-│   ├── styles.css
-│   ├── app.js
-│   ├── config.js
-│   ├── data.js          # Local file:// preview data only
-│   └── _headers         # Strict CSP & security headers
-├── src/
-│   └── worker.js        # Cloudflare Worker proxying /api/directory
-├── wrangler.jsonc       # Cloudflare Workers + Static Assets config
-├── Code.gs              # Google Apps Script backend (gitignored!)
-└── .gitignore
-```
-
-## Security Architecture
+## Architecture
 
 ```text
-Browser ──GET /api/directory?dept=CSE──▶ Cloudflare Worker (src/worker.js)
-                                            • Strict CSP & security headers (public/_headers)
-                                            • Edge caching (120s) + refresh cooldown (15s)
-                                            • Secrets stay in Cloudflare Worker Secrets only
-                                            • POST + JSON secret token to Apps Script
-                                            ▼
-                                      Google Apps Script Web App (Code.gs)
-                                            • Blocks direct GET requests (doGet -> Forbidden)
-                                            • Constant-time API_SECRET verification
-                                            • ROOT_FOLDER_ID & API_SECRET stored in Script Properties
-                                            • Never exposes folder URLs, folder IDs, emails, or errors
+Browser
+ ├── /                         → public/index.html (notes directory, search, upload, preview, Hall of Fame)
+ ├── /tutor.html?id=...        → public/tutor.html (split-screen pdf.js + Gemini AI Tutor)
+ └── /api/*                    → src/worker.js (Cloudflare Worker)
+       ├── GET  /api/directory → Proxies Google Apps Script (POST + secret token, cached)
+       ├── POST /api/upload    → Validates file type/magic bytes → RECENTLY UPLOADED (UNORGANISED)
+       ├── GET  /api/pdf?id=   → CORS-safe Google Drive PDF proxy for pdf.js
+       └── POST /api/teach     → Calls Gemini Flash-Lite (Interactions API) + optional KV cache
 ```
 
-## Step-by-Step Deployment (Cloudflare Workers)
+## Required Cloudflare Worker Secrets (`Settings → Variables and Secrets`)
 
-### Step 1: Configure Google Apps Script
-1. Open your project at [script.google.com](https://script.google.com) and paste the local `Code.gs` (this file is gitignored and never pushed to GitHub).
-2. In **Project Settings → Script Properties**, add:
-   - `ROOT_FOLDER_ID` → your `NOTES DIRECTORY` folder ID
-   - `API_SECRET` → a strong random secret (32+ chars)
-3. Click **Deploy → Manage deployments → Edit → New version** (keep **Execute as: `Me`**, **Who has access: `Anyone`**) → **Deploy**, and copy the `/exec` URL.
+Set all of these as **Type: `Secret`** (never commit them to GitHub):
 
-### Step 2: Check Worker Name & Push to GitHub
-1. If your Worker in Cloudflare has a name other than `notes-directory`, update `"name"` inside `wrangler.jsonc` to match it.
-2. Confirm `Code.gs` is ignored, then commit and push:
+| Name | Required | Purpose |
+|---|---|---|
+| `APPS_SCRIPT_URL` | Yes | Your private Google Apps Script `/exec` URL |
+| `APPS_SCRIPT_SECRET` | Yes | Matches `API_SECRET` in Apps Script Properties |
+| `GEMINI_API_KEY` | Yes (for Tutor) | Free-tier key from [Google AI Studio](https://aistudio.google.com/apikey) |
+| `GEMINI_MODEL` | Optional | Defaults to `gemini-3.5-flash-lite` |
+| `ALLOWED_ORIGIN` | Optional | Extra CORS origin(s), comma-separated (same-origin & `localhost` always allowed) |
+
+## Optional: Enable Cloudflare KV Caching (`TUTOR_CACHE`)
+
+Caching `"teach_page"` lessons saves free-tier Gemini quota (0 API calls on repeat visits for 30 days). The Worker works fine without KV, too.
+
+1. Run:
    ```powershell
-   git status
-   git add -A
-   git commit -m "Migrate to Cloudflare Workers with Static Assets"
-   git push
+   npx wrangler kv namespace create TUTOR_CACHE
+   ```
+2. Add the returned binding to `wrangler.jsonc` (or bind `TUTOR_CACHE` in **Cloudflare Dashboard → Worker → Settings → Bindings → Add KV Namespace**):
+   ```jsonc
+   "kv_namespaces": [
+     { "binding": "TUTOR_CACHE", "id": "<YOUR_KV_NAMESPACE_ID>" }
+   ]
    ```
 
-### Step 3: Add Secrets in Cloudflare
-1. In Cloudflare Dashboard → **Workers & Pages** → open your Worker → **Settings** → **Variables and Secrets**.
-2. Click **Add** twice and set **Type: `Secret`** for both:
-   - `APPS_SCRIPT_URL` → your private Apps Script `/exec` URL
-   - `APPS_SCRIPT_SECRET` → the exact same random secret as `API_SECRET` in Apps Script
-3. Redeploy (or push a commit) so Cloudflare picks up the new `wrangler.jsonc` and Secrets.
+## Google Apps Script (`Code.gs`, gitignored)
 
-### Step 4: Least-Privilege Google Drive Sharing
-- Keep unrelated personal files outside `NOTES DIRECTORY`.
-- Share course files/folders strictly as **Viewer** (never Editor or Commenter).
-- Optionally turn on **Disable options to download, print, and copy** inside Drive's share settings.
+- Keep `Code.gs` strictly in Apps Script (**never commit it**).
+- Required **Script Properties**: `ROOT_FOLDER_ID` and `API_SECRET`.
+- Updated `Code.gs` now returns `fileId` on every item (the frontend also extracts `fileId` automatically from existing Drive URLs as a fallback).
+- After pasting updated `Code.gs`, click **Deploy → Manage deployments → Edit → Version: `New version` → Deploy**.
 
-## Local Preview
-Open `public/index.html` directly for sample preview mode, or run locally with Wrangler using a gitignored `.dev.vars` file:
-```text
-APPS_SCRIPT_URL=https://script.google.com/macros/s/.../exec
-APPS_SCRIPT_SECRET=your-secret
+## Local Development
+
+```powershell
+# Add secrets in a gitignored .dev.vars file:
+# APPS_SCRIPT_URL=...
+# APPS_SCRIPT_SECRET=...
+# GEMINI_API_KEY=...
+npx wrangler dev
 ```
-Then run `npx wrangler dev`.

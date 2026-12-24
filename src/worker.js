@@ -1,25 +1,57 @@
 /**
  * Cloudflare Worker: Serves static frontend assets (from ./public),
- * proxies GET /api/directory?dept=CSE, and handles secure POST /api/upload
- * into Google Drive's "RECENTLY UPLOADED (UNORGANISED)" folder.
+ * proxies GET /api/directory?dept=CSE, handles POST /api/upload,
+ * and powers "Teach this PDF" via:
+ *   - GET  /api/pdf?id=<FILE_ID>  (CORS-safe Google Drive PDF edge proxy)
+ *   - POST /api/teach             (Gemini Flash-Lite AI Tutor + optional KV cache)
  *
- * Configure these encrypted Secrets in Cloudflare:
- *   Worker -> Settings -> Variables and Secrets -> Add (Type: Secret):
- *     - APPS_SCRIPT_URL    : Your https://script.google.com/macros/s/.../exec URL
- *     - APPS_SCRIPT_SECRET : Same random secret stored in Apps Script Properties (API_SECRET)
+ * Configure encrypted Secrets in Cloudflare Worker Settings -> Variables and Secrets:
+ *   Required (existing):
+ *     - APPS_SCRIPT_URL      : Your https://script.google.com/macros/s/.../exec URL
+ *     - APPS_SCRIPT_SECRET   : Shared secret matching API_SECRET in Apps Script
+ *   Required for "Teach this PDF":
+ *     - GEMINI_API_KEY       : Google AI Studio free-tier Gemini API key
+ *   Optional:
+ *     - GEMINI_MODEL         : Defaults to "gemini-3.5-flash-lite"
+ *     - ALLOWED_ORIGIN       : Extra allowed origin for CORS (same-origin & localhost always allowed)
+ *     - TUTOR_CACHE (KV)     : Optional KV namespace binding to cache "teach_page" lessons (30d TTL)
  */
 
 const DEPT_REGEX = /^[A-Za-z0-9 _-]{1,32}$/;
+const FILE_ID_REGEX = /^[A-Za-z0-9_-]{10,80}$/;
 const ALLOWED_LINK_HOSTS = new Set(["drive.google.com", "docs.google.com"]);
 const EDGE_CACHE_TTL_SECONDS = 120;
 const REFRESH_COOLDOWN_SECONDS = 15;
 const UPLOAD_WINDOW_SECONDS = 60;
 const MAX_UPLOADS_PER_WINDOW = 12;
-const MAX_UPLOAD_BYTES = 6 * 1024 * 1024; // 6 MB decoded limit
-const MAX_REQUEST_BODY_BYTES = 9 * 1024 * 1024; // ~6 MB base64 + JSON envelope
+const MAX_UPLOAD_BYTES = 6 * 1024 * 1024;
+const MAX_REQUEST_BODY_BYTES = 9 * 1024 * 1024;
+
+// Tutor / PDF Proxy limits
+const MAX_PDF_PROXY_BYTES = 25 * 1024 * 1024;
+const MAX_PAGE_TEXT_CHARS = 16000;
+const MAX_USER_PROMPT_CHARS = 1000;
+const MAX_CHAT_HISTORY_TURNS = 8;
+const MAX_CHAT_TURN_CHARS = 1500;
+const MAX_PAGE_IMAGE_BYTES = 1.5 * 1024 * 1024;
+const TEACH_COOLDOWN_SECONDS = 3;
+const KV_CACHE_TTL_SECONDS = 60 * 60 * 24 * 30; // 30 days
+const DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite";
+const ALLOWED_TEACH_MODES = new Set([
+  "teach_page",
+  "explain_simpler",
+  "step_by_step",
+  "quiz_me",
+  "followup",
+]);
+
+const TUTOR_SYSTEM_PROMPT = `You are an interactive, patient tutor teaching a student from the provided lecture notes PDF page.
+1. Teach strictly using the provided PDF text first. Add a brief, real-world analogy when a concept needs extra clarity.
+2. Break concepts into small, digestible sections—never dump an overwhelming wall of text.
+3. Format all math equations in clean LaTeX (\`$...$\` for inline, \`$$...$$\` for block).
+4. For \`teach_page\` and \`explain_simpler\`, end with ONE short check-for-understanding question.`;
 
 const ALLOWED_TYPES = {
-  // Safe raster images (SVG excluded for XSS safety)
   jpg: ["image/jpeg"],
   jpeg: ["image/jpeg"],
   png: ["image/png"],
@@ -31,7 +63,6 @@ const ALLOWED_TYPES = {
   avif: ["image/avif"],
   heic: ["image/heic", "image/heif"],
   heif: ["image/heif", "image/heic"],
-  // Safe documents
   pdf: ["application/pdf"],
   doc: ["application/msword", "application/octet-stream"],
   docx: [
@@ -69,6 +100,14 @@ export default {
       return handleUploadRequest(request, env, ctx, url);
     }
 
+    if (url.pathname === "/api/pdf" || url.pathname === "/pdf") {
+      return handlePdfProxyRequest(request, env, url);
+    }
+
+    if (url.pathname === "/api/teach" || url.pathname === "/teach") {
+      return handleTeachRequest(request, env, ctx, url);
+    }
+
     if (url.pathname.startsWith("/api/")) {
       return jsonError("Not found", 404);
     }
@@ -77,12 +116,535 @@ export default {
   },
 };
 
+/* ==========================================================================
+   CORS Helpers (same-origin, env.ALLOWED_ORIGIN, and localhost dev)
+   ========================================================================== */
+
+function resolveAllowedCorsOrigin(request, env, reqUrl) {
+  const origin = request.headers.get("Origin");
+  if (!origin) return "";
+  if (origin === reqUrl.origin) return origin;
+
+  const configured = String(env.ALLOWED_ORIGIN || "").trim();
+  if (configured) {
+    const list = configured.split(",").map((s) => s.trim()).filter(Boolean);
+    if (list.includes(origin)) return origin;
+  }
+
+  try {
+    const parsed = new URL(origin);
+    if (
+      (parsed.protocol === "http:" || parsed.protocol === "https:") &&
+      (parsed.hostname === "localhost" || parsed.hostname === "127.0.0.1")
+    ) {
+      return origin;
+    }
+  } catch {
+    return "";
+  }
+
+  return "";
+}
+
+function corsHeadersFor(request, env, reqUrl, methods = "GET, OPTIONS") {
+  const allowed = resolveAllowedCorsOrigin(request, env, reqUrl);
+  if (!allowed) return {};
+  return {
+    "Access-Control-Allow-Origin": allowed,
+    "Access-Control-Allow-Methods": methods,
+    "Access-Control-Allow-Headers": "Content-Type, Accept",
+    "Access-Control-Max-Age": "86400",
+    Vary: "Origin",
+  };
+}
+
+/* ==========================================================================
+   GET /api/pdf?id=<FILE_ID> — Edge PDF Proxy for pdf.js
+   ========================================================================== */
+
+async function handlePdfProxyRequest(request, env, reqUrl) {
+  const cors = corsHeadersFor(request, env, reqUrl, "GET, OPTIONS");
+
+  if (request.method === "OPTIONS") {
+    return new Response(null, { status: 204, headers: cors });
+  }
+
+  if (request.method !== "GET") {
+    return jsonError("Method not allowed", 405, { Allow: "GET, OPTIONS", ...cors });
+  }
+
+  const origin = request.headers.get("Origin");
+  if (origin && !cors["Access-Control-Allow-Origin"]) {
+    return jsonError("Forbidden origin", 403);
+  }
+
+  const fileId = (reqUrl.searchParams.get("id") || "").trim();
+  if (!FILE_ID_REGEX.test(fileId)) {
+    return jsonError("Invalid or missing Google Drive file ID.", 400, cors);
+  }
+
+  const driveDownloadUrl = `https://drive.google.com/uc?export=download&confirm=t&id=${encodeURIComponent(fileId)}`;
+
+  let upstream;
+  try {
+    upstream = await fetch(driveDownloadUrl, {
+      method: "GET",
+      redirect: "follow",
+      headers: {
+        "User-Agent": "Mozilla/5.0 (compatible; NotesDirectoryTutor/1.0)",
+        Accept: "application/pdf,*/*",
+      },
+    });
+  } catch {
+    return jsonError("Could not reach Google Drive to fetch this PDF.", 502, cors);
+  }
+
+  if (!upstream.ok) {
+    if (upstream.status === 401 || upstream.status === 403) {
+      return jsonError(
+        "This PDF is not publicly viewable in Google Drive. Share it as 'Anyone with the link → Viewer'.",
+        403,
+        cors
+      );
+    }
+    if (upstream.status === 404) {
+      return jsonError("PDF file not found in Google Drive.", 404, cors);
+    }
+    return jsonError(`Google Drive returned HTTP ${upstream.status}.`, 502, cors);
+  }
+
+  const contentLength = Number(upstream.headers.get("Content-Length") || "0");
+  if (contentLength > MAX_PDF_PROXY_BYTES) {
+    return jsonError("PDF is too large for in-browser tutor mode (max 25 MB).", 413, cors);
+  }
+
+  let pdfBytes;
+  try {
+    pdfBytes = await upstream.arrayBuffer();
+  } catch {
+    return jsonError("Failed to read PDF bytes from Google Drive.", 502, cors);
+  }
+
+  if (pdfBytes.byteLength === 0) {
+    return jsonError("Received an empty file from Google Drive.", 502, cors);
+  }
+  if (pdfBytes.byteLength > MAX_PDF_PROXY_BYTES) {
+    return jsonError("PDF is too large for in-browser tutor mode (max 25 MB).", 413, cors);
+  }
+
+  // Verify the payload is genuinely a PDF (%PDF- signature) rather than a Drive login/HTML error page
+  const head = new Uint8Array(pdfBytes, 0, Math.min(8, pdfBytes.byteLength));
+  const isPdfHeader =
+    head.length >= 5 &&
+    head[0] === 0x25 &&
+    head[1] === 0x50 &&
+    head[2] === 0x44 &&
+    head[3] === 0x46 &&
+    head[4] === 0x2d;
+  const contentType = (upstream.headers.get("Content-Type") || "").toLowerCase();
+
+  if (!isPdfHeader && !contentType.includes("application/pdf")) {
+    return jsonError(
+      "Could not load PDF bytes (make sure this file is a PDF shared as 'Anyone with the link → Viewer').",
+      403,
+      cors
+    );
+  }
+
+  return new Response(pdfBytes, {
+    status: 200,
+    headers: {
+      "Content-Type": "application/pdf",
+      "Content-Length": String(pdfBytes.byteLength),
+      "Cache-Control": "public, max-age=300, s-maxage=3600",
+      "X-Content-Type-Options": "nosniff",
+      "Referrer-Policy": "no-referrer",
+      ...cors,
+    },
+  });
+}
+
+/* ==========================================================================
+   POST /api/teach — Gemini Flash-Lite Interactive AI Tutor (+ optional KV cache)
+   ========================================================================== */
+
+async function handleTeachRequest(request, env, ctx, reqUrl) {
+  const cors = corsHeadersFor(request, env, reqUrl, "POST, OPTIONS");
+
+  if (request.method === "OPTIONS") {
+    return new Response(null, { status: 204, headers: cors });
+  }
+
+  if (request.method !== "POST") {
+    return jsonError("Method not allowed", 405, { Allow: "POST, OPTIONS", ...cors });
+  }
+
+  const origin = request.headers.get("Origin");
+  if (origin && !cors["Access-Control-Allow-Origin"]) {
+    return jsonError("Forbidden origin", 403);
+  }
+
+  const geminiApiKey = String(env.GEMINI_API_KEY || "").trim();
+  if (!geminiApiKey) {
+    return jsonError(
+      "AI Tutor is not configured yet. Add GEMINI_API_KEY as a Secret in Cloudflare Worker Settings.",
+      503,
+      cors
+    );
+  }
+
+  let payload;
+  try {
+    const raw = await request.text();
+    if (raw.length > 2.5 * 1024 * 1024) {
+      return jsonError("Request payload is too large.", 413, cors);
+    }
+    payload = JSON.parse(raw);
+  } catch {
+    return jsonError("Invalid JSON request body.", 400, cors);
+  }
+
+  const fileId = cleanText(payload && payload.fileId, 80);
+  if (!FILE_ID_REGEX.test(fileId)) {
+    return jsonError("Invalid or missing fileId.", 400, cors);
+  }
+
+  const pageNum = Number(payload && payload.pageNum);
+  if (!Number.isInteger(pageNum) || pageNum < 1 || pageNum > 2000) {
+    return jsonError("Invalid page number.", 400, cors);
+  }
+
+  const mode = cleanText(payload && payload.mode, 32) || "teach_page";
+  if (!ALLOWED_TEACH_MODES.has(mode)) {
+    return jsonError("Unsupported tutor mode.", 400, cors);
+  }
+
+  const pageText =
+    typeof (payload && payload.pageText) === "string"
+      ? payload.pageText.trim().slice(0, MAX_PAGE_TEXT_CHARS)
+      : "";
+
+  const userPrompt =
+    typeof (payload && payload.userPrompt) === "string"
+      ? payload.userPrompt.trim().slice(0, MAX_USER_PROMPT_CHARS)
+      : "";
+
+  if (mode === "followup" && !userPrompt) {
+    return jsonError("Please enter a question to ask the tutor.", 400, cors);
+  }
+
+  // Optional JPEG page snapshot for scanned / handwritten PDFs
+  let validatedImageBase64 = "";
+  if (typeof (payload && payload.pageImageBase64) === "string" && payload.pageImageBase64.trim()) {
+    const imgB64 = payload.pageImageBase64.trim();
+    if (imgB64.length <= Math.ceil((MAX_PAGE_IMAGE_BYTES * 4) / 3) + 64) {
+      try {
+        const imgBytes = decodeBase64(imgB64);
+        if (
+          imgBytes.length > 3 &&
+          imgBytes.length <= MAX_PAGE_IMAGE_BYTES &&
+          imgBytes[0] === 0xff &&
+          imgBytes[1] === 0xd8 &&
+          imgBytes[2] === 0xff
+        ) {
+          validatedImageBase64 = imgB64;
+        }
+      } catch {
+        validatedImageBase64 = "";
+      }
+    }
+  }
+
+  if (!pageText && !validatedImageBase64) {
+    return jsonError(
+      "This page appears to have no readable text (it may be a blank or scanned image page). Try enabling image snapshot mode.",
+      400,
+      cors
+    );
+  }
+
+  // Check optional Cloudflare KV cache for teach_page (0 Gemini calls on hit!)
+  const kvKey = `${fileId}_p${pageNum}`;
+  if (mode === "teach_page") {
+    const cachedLesson = await readTutorCache(env, kvKey);
+    if (cachedLesson && cachedLesson.reply) {
+      return jsonOk(
+        {
+          reply: cachedLesson.reply,
+          cached: true,
+          model: cachedLesson.model || "cached",
+        },
+        cors
+      );
+    }
+  }
+
+  // Lightweight per-IP cooldown to protect Gemini free-tier RPM
+  const clientIp = request.headers.get("CF-Connecting-IP") || "unknown";
+  const cache = caches.default;
+  const rateKey = new Request(
+    `${reqUrl.origin}/__rate/teach/${encodeURIComponent(clientIp)}`,
+    { method: "GET" }
+  );
+  const recentCall = await cache.match(rateKey);
+  if (recentCall) {
+    return jsonError(
+      `Please wait ${TEACH_COOLDOWN_SECONDS} seconds before sending another question.`,
+      429,
+      cors
+    );
+  }
+
+  const chatHistory = sanitizeChatHistory(payload && payload.chatHistory);
+  const promptText = buildTutorPrompt(mode, pageNum, pageText, userPrompt, chatHistory, Boolean(validatedImageBase64));
+  const model = cleanText(env.GEMINI_MODEL || "", 64) || DEFAULT_GEMINI_MODEL;
+
+  const inputPayload = validatedImageBase64
+    ? [
+        {
+          type: "image",
+          mime_type: "image/jpeg",
+          data: validatedImageBase64,
+        },
+        {
+          type: "text",
+          text: promptText,
+        },
+      ]
+    : promptText;
+
+  let geminiResp;
+  try {
+    geminiResp = await fetch(
+      "https://generativelanguage.googleapis.com/v1beta/interactions",
+      {
+        method: "POST",
+        headers: {
+          "x-goog-api-key": geminiApiKey,
+          "Content-Type": "application/json",
+          "Api-Revision": "2026-05-20",
+        },
+        body: JSON.stringify({
+          model,
+          system_instruction: TUTOR_SYSTEM_PROMPT,
+          input: inputPayload,
+          store: false,
+          generation_config: {
+            max_output_tokens: 1600,
+          },
+        }),
+      }
+    );
+  } catch {
+    return jsonError("Could not reach Gemini API. Please try again in a moment.", 502, cors);
+  }
+
+  if (geminiResp.status === 429) {
+    return jsonError(
+      "Gemini free-tier rate limit reached (too many requests). Please wait 20–30 seconds and try again.",
+      429,
+      cors
+    );
+  }
+
+  if (geminiResp.status === 401 || geminiResp.status === 403) {
+    return jsonError(
+      "Gemini API key was rejected. Check GEMINI_API_KEY in Cloudflare Worker Settings.",
+      502,
+      cors
+    );
+  }
+
+  let geminiData;
+  try {
+    geminiData = await geminiResp.json();
+  } catch {
+    return jsonError("Received an invalid response from Gemini API.", 502, cors);
+  }
+
+  if (!geminiResp.ok) {
+    const apiMsg =
+      geminiData && geminiData.error && geminiData.error.message
+        ? String(geminiData.error.message).slice(0, 140)
+        : `Gemini API returned HTTP ${geminiResp.status}`;
+    return jsonError(apiMsg, geminiResp.status >= 500 ? 502 : 400, cors);
+  }
+
+  const reply = extractInteractionText(geminiData);
+  if (!reply) {
+    return jsonError(
+      "The tutor returned an empty response. Please try again or rephrase your question.",
+      502,
+      cors
+    );
+  }
+
+  // Record short cooldown and save teach_page lesson to optional KV cache
+  const cooldownResp = new Response("1", {
+    headers: { "Cache-Control": `public, max-age=${TEACH_COOLDOWN_SECONDS}` },
+  });
+
+  if (ctx && typeof ctx.waitUntil === "function") {
+    ctx.waitUntil(cache.put(rateKey, cooldownResp));
+    if (mode === "teach_page") {
+      ctx.waitUntil(writeTutorCache(env, kvKey, { reply, model, createdAt: new Date().toISOString() }));
+    }
+  } else {
+    await cache.put(rateKey, cooldownResp);
+    if (mode === "teach_page") {
+      await writeTutorCache(env, kvKey, { reply, model, createdAt: new Date().toISOString() });
+    }
+  }
+
+  return jsonOk({ reply, cached: false, model }, cors);
+}
+
+function sanitizeChatHistory(raw) {
+  if (!Array.isArray(raw)) return [];
+  const out = [];
+  const sliced = raw.slice(-MAX_CHAT_HISTORY_TURNS);
+  for (const item of sliced) {
+    if (!item || typeof item !== "object") continue;
+    const role = item.role === "assistant" ? "Tutor" : "Student";
+    const text = typeof item.text === "string" ? item.text.trim().slice(0, MAX_CHAT_TURN_CHARS) : "";
+    if (!text) continue;
+    out.push(`${role}: ${text}`);
+  }
+  return out;
+}
+
+function buildTutorPrompt(mode, pageNum, pageText, userPrompt, chatHistory, hasImage) {
+  const sourceNote = hasImage && !pageText
+    ? `(This page is a scanned/handwritten image attached above — read it carefully.)`
+    : hasImage
+      ? `(Both the rendered page image and extracted text are provided for accuracy.)`
+      : "";
+
+  const contextBlock = pageText
+    ? `--- PAGE ${pageNum} TEXT ---\n${pageText}\n--- END PAGE ${pageNum} ---`
+    : `--- PAGE ${pageNum} ---\n(See attached page image.)\n--- END PAGE ${pageNum} ---`;
+
+  const historyBlock =
+    mode === "followup" && chatHistory.length > 0
+      ? `\n\nRecent conversation on this page:\n${chatHistory.join("\n\n")}`
+      : "";
+
+  let task = "";
+  switch (mode) {
+    case "teach_page":
+      task =
+        `Mode: teach_page\n` +
+        `Give a structured, easy-to-follow lesson breakdown of Page ${pageNum}. ` +
+        `Use clear headings, bullet points, a quick real-world analogy if helpful, and clean LaTeX for any math. ` +
+        `End with ONE short check-for-understanding question.`;
+      break;
+    case "explain_simpler":
+      task =
+        `Mode: explain_simpler\n` +
+        `Explain Page ${pageNum} as if I'm seeing this topic for the very first time. ` +
+        `Avoid heavy jargon, use a memorable everyday analogy, keep sections short, and format any math cleanly in LaTeX. ` +
+        `End with ONE short check-for-understanding question.`;
+      break;
+    case "step_by_step":
+      task =
+        `Mode: step_by_step\n` +
+        `Walk through every derivation, formula, theorem, or code block on Page ${pageNum} line-by-line. ` +
+        `Explain *why* each step follows from the previous one. Format math in clean LaTeX and code in fenced blocks. ` +
+        `If there are no derivations or code on this page, break down the main argument/process step by step.`;
+      break;
+    case "quiz_me":
+      task =
+        `Mode: quiz_me\n` +
+        `Create 3 to 5 MCQs or short exam-style questions strictly based on Page ${pageNum}. ` +
+        `Number them clearly. Put a compact **Answer Key** section at the very end so the student can check after attempting them.`;
+      break;
+    case "followup":
+      task =
+        `Mode: followup\n` +
+        `Answer the student's follow-up question strictly grounded in Page ${pageNum} and the conversation above.\n\n` +
+        `Student's question: ${userPrompt}`;
+      break;
+  }
+
+  return `${task}\n\n${sourceNote ? sourceNote + "\n\n" : ""}${contextBlock}${historyBlock}`;
+}
+
+function extractInteractionText(data) {
+  if (!data || typeof data !== "object") return "";
+  if (typeof data.output_text === "string" && data.output_text.trim()) {
+    return data.output_text.trim();
+  }
+
+  const steps = Array.isArray(data.steps) ? data.steps : [];
+  const trailingParts = [];
+  for (let i = steps.length - 1; i >= 0; i--) {
+    const step = steps[i];
+    if (!step) continue;
+    if (step.type === "model_output" && Array.isArray(step.content)) {
+      const chunk = [];
+      for (const part of step.content) {
+        if (part && part.type === "text" && typeof part.text === "string") {
+          chunk.push(part.text);
+        }
+      }
+      if (chunk.length > 0) {
+        trailingParts.unshift(chunk.join(""));
+      }
+    } else if (trailingParts.length > 0) {
+      break;
+    }
+  }
+  return trailingParts.join("").trim();
+}
+
+async function readTutorCache(env, key) {
+  try {
+    if (!env.TUTOR_CACHE || typeof env.TUTOR_CACHE.get !== "function") return null;
+    const raw = await env.TUTOR_CACHE.get(key, { type: "json" });
+    return raw && typeof raw === "object" ? raw : null;
+  } catch {
+    return null;
+  }
+}
+
+async function writeTutorCache(env, key, value) {
+  try {
+    if (!env.TUTOR_CACHE || typeof env.TUTOR_CACHE.put !== "function") return;
+    await env.TUTOR_CACHE.put(key, JSON.stringify(value), {
+      expirationTtl: KV_CACHE_TTL_SECONDS,
+    });
+  } catch {
+    // Gracefully ignore KV errors
+  }
+}
+
+function jsonOk(obj, extraHeaders = {}) {
+  return new Response(JSON.stringify(obj), {
+    status: 200,
+    headers: {
+      "Content-Type": "application/json; charset=utf-8",
+      "Cache-Control": "no-store",
+      "X-Content-Type-Options": "nosniff",
+      "Referrer-Policy": "no-referrer",
+      ...extraHeaders,
+    },
+  });
+}
+
+/* ==========================================================================
+   Existing Endpoints: GET /api/directory & POST /api/upload
+   ========================================================================== */
+
 function getValidatedUpstreamUrl(env) {
   const appsScriptUrl = String(env.APPS_SCRIPT_URL || "").trim();
   const appsScriptSecret = String(env.APPS_SCRIPT_SECRET || "").trim();
 
   if (!appsScriptUrl || !appsScriptSecret) {
-    return { error: "Backend is not configured. Add APPS_SCRIPT_URL and APPS_SCRIPT_SECRET as Secrets in Cloudflare Worker Settings.", status: 503 };
+    return {
+      error:
+        "Backend is not configured. Add APPS_SCRIPT_URL and APPS_SCRIPT_SECRET as Secrets in Cloudflare Worker Settings.",
+      status: 503,
+    };
   }
 
   try {
@@ -154,7 +716,8 @@ async function handleDirectoryRequest(request, env, ctx, reqUrl) {
     const status = upstreamResponse.status;
     let hint = `Backend request failed (HTTP ${status})`;
     if (status === 404) {
-      hint = "Backend request failed (HTTP 404) — APPS_SCRIPT_URL points to a missing or archived deployment.";
+      hint =
+        "Backend request failed (HTTP 404) — APPS_SCRIPT_URL points to a missing or archived deployment.";
     } else if (status === 401 || status === 403) {
       hint = `Backend request failed (HTTP ${status}) — check Apps Script deployment access is set to "Anyone".`;
     }
@@ -202,7 +765,6 @@ async function handleUploadRequest(request, env, ctx, reqUrl) {
     return jsonError("Method not allowed", 405, { Allow: "POST" });
   }
 
-  // Same-origin CSRF guard
   const origin = request.headers.get("Origin");
   if (origin && origin !== reqUrl.origin) {
     return jsonError("Forbidden origin", 403);
@@ -213,18 +775,17 @@ async function handleUploadRequest(request, env, ctx, reqUrl) {
     return jsonError(config.error, config.status);
   }
 
-  // Reject oversized requests before reading the body
   const contentLength = Number(request.headers.get("Content-Length") || "0");
   if (contentLength > MAX_REQUEST_BODY_BYTES) {
     return jsonError("File exceeds the 6 MB upload limit after compression.", 413);
   }
 
-  // Per-IP sliding-window upload guard (allows multi-file note batches while blocking spam)
   const clientIp = request.headers.get("CF-Connecting-IP") || "unknown";
   const cache = caches.default;
-  const rateKey = new Request(`${reqUrl.origin}/__rate/upload/${encodeURIComponent(clientIp)}`, {
-    method: "GET",
-  });
+  const rateKey = new Request(
+    `${reqUrl.origin}/__rate/upload/${encodeURIComponent(clientIp)}`,
+    { method: "GET" }
+  );
   let uploadCount = 0;
   let windowStart = Date.now();
   const rateResp = await cache.match(rateKey);
@@ -276,7 +837,8 @@ async function handleUploadRequest(request, env, ctx, reqUrl) {
     return jsonError("Only image and document files are allowed.", 400);
   }
 
-  const rawMime = typeof payload.mimeType === "string" ? payload.mimeType.trim().toLowerCase() : "";
+  const rawMime =
+    typeof payload.mimeType === "string" ? payload.mimeType.trim().toLowerCase() : "";
   const safeMime = allowedMimes.includes(rawMime) ? rawMime : allowedMimes[0];
   const dataBase64 = typeof payload.dataBase64 === "string" ? payload.dataBase64 : "";
   const safeTag = cleanText(payload && payload.tag, 60);
@@ -339,14 +901,14 @@ async function handleUploadRequest(request, env, ctx, reqUrl) {
     } else if (!upstreamResponse.ok) {
       reason = `Upload upstream returned HTTP ${upstreamResponse.status}.`;
     } else if (result && Array.isArray(result.semesters)) {
-      reason = "Apps Script is still serving an old version of Code.gs. In Apps Script click Deploy -> Manage deployments -> Edit -> Version: New version -> Deploy.";
+      reason =
+        "Apps Script is still serving an old version of Code.gs. In Apps Script click Deploy -> Manage deployments -> Edit -> Version: New version -> Deploy.";
     } else if (result && typeof result === "object") {
       reason = `Unexpected response from Apps Script (keys: ${Object.keys(result).slice(0, 6).join(", ") || "none"}).`;
     }
     return jsonError(reason, 502);
   }
 
-  // Update per-IP counter & invalidate cached directory so the new file shows immediately
   const remainingSec = Math.max(
     1,
     Math.ceil(UPLOAD_WINDOW_SECONDS - (Date.now() - windowStart) / 1000)
@@ -373,15 +935,7 @@ async function handleUploadRequest(request, env, ctx, reqUrl) {
   }
 
   const sanitizedFile = sanitizeItems([result.file])[0] || null;
-  return new Response(JSON.stringify({ ok: true, file: sanitizedFile }), {
-    status: 200,
-    headers: {
-      "Content-Type": "application/json; charset=utf-8",
-      "Cache-Control": "no-store",
-      "X-Content-Type-Options": "nosniff",
-      "Referrer-Policy": "no-referrer",
-    },
-  });
+  return jsonOk({ ok: true, file: sanitizedFile });
 }
 
 function sanitizeFileName(rawName) {
@@ -550,6 +1104,21 @@ function sanitizeContributors(rawList) {
   return out;
 }
 
+function extractDriveFileId(rawUrl) {
+  if (typeof rawUrl !== "string") return "";
+  try {
+    const parsed = new URL(rawUrl);
+    if (!ALLOWED_LINK_HOSTS.has(parsed.hostname)) return "";
+    const match = parsed.pathname.match(/\/d\/([A-Za-z0-9_-]{10,80})/);
+    if (match && match[1]) return match[1];
+    const qId = parsed.searchParams.get("id") || "";
+    if (FILE_ID_REGEX.test(qId)) return qId;
+  } catch {
+    return "";
+  }
+  return "";
+}
+
 function sanitizeItems(rawItems) {
   if (!Array.isArray(rawItems)) return [];
   const out = [];
@@ -558,7 +1127,11 @@ function sanitizeItems(rawItems) {
     const safeUrl = sanitizeGoogleDriveUrl(item && item.url);
     if (!safeUrl) continue;
 
+    const rawFileId = cleanText(item && item.fileId, 80);
+    const fileId = FILE_ID_REGEX.test(rawFileId) ? rawFileId : extractDriveFileId(safeUrl);
+
     out.push({
+      fileId,
       title: cleanText(item.title, 200),
       tag: cleanText(item.tag, 80),
       format: cleanText(item.format, 12),

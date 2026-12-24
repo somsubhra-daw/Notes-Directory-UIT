@@ -1242,6 +1242,17 @@ h1, h2, h3, h4 {
   flex-shrink: 0;
 }
 
+.action-teach {
+  color: var(--gold-ink);
+  background-color: var(--gold);
+  border: 1px solid var(--gold);
+}
+
+.action-teach:hover {
+  filter: brightness(1.06);
+  color: var(--gold-ink);
+}
+
 .action-preview {
   color: var(--gold-text);
   background-color: var(--gold-soft);
