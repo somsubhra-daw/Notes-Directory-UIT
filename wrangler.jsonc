@@ -1,5 +1,5 @@
 {
-  "name": "notes-directory",
+  "name": "notes-directory-uit",
   "main": "./src/worker.js",
   "compatibility_date": "2026-12-22",
   "keep_vars": true,
