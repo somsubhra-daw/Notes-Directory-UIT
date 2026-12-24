@@ -730,3 +730,147 @@
     padding: 10px;
   }
 }
+
+/* ==========================================================================
+   Precision Mobile Optimization for Split-Screen Tutor (320px – 860px)
+   ========================================================================== */
+
+.tutor-body {
+  height: 100dvh;
+}
+
+.tutor-header {
+  padding-top: env(safe-area-inset-top);
+  height: calc(58px + env(safe-area-inset-top));
+}
+
+.chat-form {
+  padding-bottom: calc(10px + env(safe-area-inset-bottom));
+}
+
+.pdf-stage {
+  -webkit-overflow-scrolling: touch;
+}
+
+.chat-feed {
+  -webkit-overflow-scrolling: touch;
+}
+
+@media (max-width: 860px) {
+  .tutor-header {
+    padding-left: max(8px, env(safe-area-inset-left));
+    padding-right: max(8px, env(safe-area-inset-right));
+    gap: 6px;
+  }
+
+  .tutor-header-left {
+    gap: 6px;
+  }
+
+  .tutor-doc-title {
+    font-size: 0.72rem;
+  }
+
+  .tutor-header-right {
+    gap: 2px;
+  }
+
+  .tutor-header .icon-btn {
+    width: 34px;
+    height: 34px;
+  }
+
+  .mobile-tabs {
+    padding: 8px max(12px, env(safe-area-inset-right)) 8px max(12px, env(safe-area-inset-left));
+  }
+
+  /* Prevent iOS zoom on focus */
+  .page-input,
+  .chat-input {
+    font-size: 1rem;
+  }
+
+  .msg-user {
+    max-width: 94%;
+  }
+
+  .quick-actions {
+    padding: 10px 12px;
+    gap: 7px;
+  }
+
+  .mode-btn {
+    padding: 9px 8px;
+    font-size: 0.88rem;
+    gap: 5px;
+  }
+
+  .pdf-stage {
+    padding: 10px;
+  }
+}
+
+@media (max-width: 480px) {
+  .tutor-logo-wrap {
+    width: 26px;
+    height: 26px;
+  }
+
+  .tutor-doc-title {
+    font-size: 0.64rem;
+  }
+
+  .pdf-toolbar {
+    height: auto;
+    min-height: 44px;
+    padding: 7px 8px;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 6px 12px;
+  }
+
+  .pdf-ctrl-btn {
+    min-width: 32px;
+    height: 32px;
+  }
+
+  .page-input {
+    width: 44px;
+    height: 32px;
+  }
+
+  .tutor-status-bar {
+    height: auto;
+    min-height: 42px;
+    padding: 6px 12px;
+    flex-wrap: wrap;
+    gap: 6px 8px;
+  }
+
+  .msg-card {
+    padding: 11px 12px;
+  }
+
+  .msg-markdown {
+    font-size: 0.98rem;
+  }
+
+  .msg-markdown pre {
+    padding: 10px;
+    font-size: 0.82rem;
+  }
+
+  .chat-form {
+    padding: 8px 10px calc(10px + env(safe-area-inset-bottom));
+  }
+
+  .toast {
+    bottom: calc(68px + env(safe-area-inset-bottom));
+  }
+}
+
+@media (max-width: 350px) {
+  .quick-actions {
+    grid-template-columns: 1fr;
+  }
+}
