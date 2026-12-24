@@ -5,6 +5,7 @@
   const uploadEndpoint = String(config.UPLOAD_ENDPOINT || "/api/upload").trim();
   const department = String(config.DEPARTMENT || "CSE").trim();
   const isFileProtocol = window.location.protocol === "file:";
+  const TEACHABLE_IMAGE_FORMATS = new Set(["JPG", "JPEG", "PNG", "WEBP", "GIF", "BMP"]);
   const ALLOWED_HOSTS = new Set(["drive.google.com", "docs.google.com"]);
   const MAX_RAW_SELECT_BYTES = 25 * 1024 * 1024; // 25 MB before compression
   const MAX_UPLOAD_BYTES = 6 * 1024 * 1024; // 6 MB after compression
@@ -434,19 +435,19 @@
     if (safeUrl) {
       const previewUrl = buildPreviewUrl(safeUrl);
       const fileId = extractDriveFileId(item, safeUrl);
-      const isPdf = fmt === "PDF";
+      const isTeachable = fmt === "PDF" || TEACHABLE_IMAGE_FORMATS.has(fmt);
       const teachUrl =
-        isPdf && fileId
-          ? `tutor.html?id=${encodeURIComponent(fileId)}&title=${encodeURIComponent(item.title || "Lecture Notes")}`
+        isTeachable && fileId
+          ? `tutor.html?id=${encodeURIComponent(fileId)}&title=${encodeURIComponent(item.title || "Lecture Notes")}&format=${encodeURIComponent(fmt)}`
           : "";
       const teachBtnHtml = teachUrl
-        ? `<a class="action-btn action-teach" href="${escapeHtml(teachUrl)}" aria-label="Teach this PDF: ${escapeHtml(item.title)}" title="Teach this PDF with AI">${ICONS.teach}<span class="action-label">Teach</span></a>`
+        ? `<a class="action-btn action-teach" href="${escapeHtml(teachUrl)}" aria-label="Teach ${escapeHtml(item.title)}" title="Teach with AI">${ICONS.teach}<span>Teach</span></a>`
         : "";
       const downloadBtnHtml = downloadUrl
-        ? `<a class="action-btn action-download" href="${escapeHtml(downloadUrl)}" target="_blank" rel="noopener noreferrer nofollow" aria-label="Download ${escapeHtml(item.title)}" title="Download">${ICONS.download}<span class="action-label">Download</span></a>`
+        ? `<a class="action-btn action-download" href="${escapeHtml(downloadUrl)}" target="_blank" rel="noopener noreferrer nofollow" aria-label="Download ${escapeHtml(item.title)}" title="Download">${ICONS.download}<span>Download</span></a>`
         : "";
       const previewBtnHtml = previewUrl
-        ? `<button type="button" class="action-btn action-preview" data-preview-url="${escapeHtml(previewUrl)}" data-view-url="${escapeHtml(safeUrl)}" data-download-url="${escapeHtml(downloadUrl)}" data-teach-url="${escapeHtml(teachUrl)}" data-title="${escapeHtml(item.title)}" data-format="${escapeHtml(fmt)}" data-meta="${escapeHtml([item.tag, item.format, item.size].filter(Boolean).join(" · "))}" aria-label="Preview ${escapeHtml(item.title)}" title="Live preview">${ICONS.eye}<span class="action-label">Preview</span></button>`
+        ? `<button type="button" class="action-btn action-preview" data-preview-url="${escapeHtml(previewUrl)}" data-view-url="${escapeHtml(safeUrl)}" data-download-url="${escapeHtml(downloadUrl)}" data-teach-url="${escapeHtml(teachUrl)}" data-title="${escapeHtml(item.title)}" data-format="${escapeHtml(fmt)}" data-meta="${escapeHtml([item.tag, item.format, item.size].filter(Boolean).join(" · "))}" aria-label="Preview ${escapeHtml(item.title)}" title="Live preview">${ICONS.eye}<span>Preview</span></button>`
         : "";
 
       const titleMainHtml = previewUrl
@@ -473,9 +474,6 @@
               ${teachBtnHtml}
               ${previewBtnHtml}
               ${downloadBtnHtml}
-              <a class="action-btn action-open" href="${escapeHtml(safeUrl)}" target="_blank" rel="noopener noreferrer nofollow" aria-label="Open ${escapeHtml(item.title)}" title="Open in Drive">
-                ${ICONS.external}
-              </a>
             </div>
           </div>
         </li>

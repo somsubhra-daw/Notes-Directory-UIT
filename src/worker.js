@@ -232,20 +232,13 @@ async function handlePdfProxyRequest(request, env, reqUrl) {
     return jsonError("PDF is too large for in-browser tutor mode (max 25 MB).", 413, cors);
   }
 
-  // Verify the payload is genuinely a PDF (%PDF- signature) rather than a Drive login/HTML error page
-  const head = new Uint8Array(pdfBytes, 0, Math.min(8, pdfBytes.byteLength));
-  const isPdfHeader =
-    head.length >= 5 &&
-    head[0] === 0x25 &&
-    head[1] === 0x50 &&
-    head[2] === 0x44 &&
-    head[3] === 0x46 &&
-    head[4] === 0x2d;
-  const contentType = (upstream.headers.get("Content-Type") || "").toLowerCase();
+  // Verify payload is a PDF or safe raster image (never a Drive login/HTML error page)
+  const head = new Uint8Array(pdfBytes, 0, Math.min(12, pdfBytes.byteLength));
+  const detectedMime = detectAllowedProxyMime(head, upstream.headers.get("Content-Type") || "");
 
-  if (!isPdfHeader && !contentType.includes("application/pdf")) {
+  if (!detectedMime) {
     return jsonError(
-      "Could not load PDF bytes (make sure this file is a PDF shared as 'Anyone with the link → Viewer').",
+      "Could not load file bytes (make sure this file is a PDF or image shared as 'Anyone with the link → Viewer').",
       403,
       cors
     );
@@ -254,7 +247,7 @@ async function handlePdfProxyRequest(request, env, reqUrl) {
   return new Response(pdfBytes, {
     status: 200,
     headers: {
-      "Content-Type": "application/pdf",
+      "Content-Type": detectedMime,
       "Content-Length": String(pdfBytes.byteLength),
       "Cache-Control": "public, max-age=300, s-maxage=3600",
       "X-Content-Type-Options": "nosniff",
@@ -262,6 +255,35 @@ async function handlePdfProxyRequest(request, env, reqUrl) {
       ...cors,
     },
   });
+}
+
+function detectAllowedProxyMime(head, headerContentType) {
+  const len = head.length;
+  const startsWith = (sig) => {
+    if (len < sig.length) return false;
+    for (let i = 0; i < sig.length; i++) {
+      if (head[i] !== sig[i]) return false;
+    }
+    return true;
+  };
+  if (startsWith([0x25, 0x50, 0x44, 0x46, 0x2d])) return "application/pdf";
+  if (startsWith([0xff, 0xd8, 0xff])) return "image/jpeg";
+  if (startsWith([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])) return "image/png";
+  if (startsWith([0x47, 0x49, 0x46, 0x38])) return "image/gif";
+  if (
+    startsWith([0x52, 0x49, 0x46, 0x46]) &&
+    len >= 12 &&
+    head[8] === 0x57 &&
+    head[9] === 0x45 &&
+    head[10] === 0x42 &&
+    head[11] === 0x50
+  ) {
+    return "image/webp";
+  }
+  if (startsWith([0x42, 0x4d])) return "image/bmp";
+  const ct = String(headerContentType || "").toLowerCase();
+  if (ct.includes("application/pdf")) return "application/pdf";
+  return "";
 }
 
 /* ==========================================================================

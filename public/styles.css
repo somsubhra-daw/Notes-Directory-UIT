@@ -1106,10 +1106,10 @@ h1, h2, h3, h4 {
 
 .resource-item {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 13px 2px;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 10px;
+  padding: 14px 2px;
   background: transparent;
   text-decoration: none;
   color: inherit;
@@ -1117,10 +1117,10 @@ h1, h2, h3, h4 {
 }
 
 .resource-main {
-  flex: 1;
+  width: 100%;
   min-width: 0;
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   gap: 13px;
   text-decoration: none;
   color: inherit;
@@ -1217,10 +1217,11 @@ h1, h2, h3, h4 {
 }
 
 .resource-actions {
-  display: inline-flex;
+  display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 6px;
-  flex-shrink: 0;
+  gap: 8px;
+  padding-left: 43px;
 }
 
 .action-btn {
@@ -2725,12 +2726,12 @@ mark {
     max-width: none;
   }
 
-  .action-btn {
-    padding: 6px 8px;
+  .resource-actions {
+    padding-left: 0;
   }
 
-  .action-btn .action-label {
-    display: none;
+  .action-btn {
+    padding: 6px 10px;
   }
 }
 

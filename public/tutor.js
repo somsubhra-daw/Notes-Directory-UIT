@@ -52,10 +52,15 @@
 
   const params = new URLSearchParams(window.location.search);
   const fileId = (params.get("id") || "").trim();
-  const titleParam = (params.get("title") || "Lecture Notes PDF").trim();
+  const titleParam = (params.get("title") || "Lecture Notes").trim();
+  const formatParam = (params.get("format") || "PDF").trim().toUpperCase();
+  const IMAGE_FORMATS = new Set(["JPG", "JPEG", "PNG", "WEBP", "GIF", "BMP"]);
 
   const state = {
     pdfDoc: null,
+    isImageFile: IMAGE_FORMATS.has(formatParam),
+    imageObj: null,
+    fileReady: false,
     currentPage: 1,
     totalPages: 0,
     zoomMode: "fit", // "fit" or numeric scale factor
@@ -119,7 +124,7 @@
         b.classList.toggle("is-active", active);
         b.setAttribute("aria-pressed", String(active));
       });
-      if (tab === "pdf" && state.pdfDoc && state.zoomMode === "fit") {
+      if (tab === "pdf" && state.fileReady && state.zoomMode === "fit") {
         renderCurrentPage();
       }
     });
@@ -159,7 +164,7 @@
           // Ignore
         }
       }
-      if (state.pdfDoc && state.zoomMode === "fit") {
+      if (state.fileReady && state.zoomMode === "fit") {
         renderCurrentPage();
       }
     };
@@ -223,19 +228,47 @@
     configurePdfWorker();
 
     try {
-      pdfLoadingText.textContent = "Loading PDF from Google Drive…";
-      const pdfUrl = `/api/pdf?id=${encodeURIComponent(fileId)}`;
-      const resp = await fetch(pdfUrl, { method: "GET", credentials: "omit" });
+      pdfLoadingText.textContent = state.isImageFile
+        ? "Loading image from Google Drive…"
+        : "Loading PDF from Google Drive…";
+      const fileUrl = `/api/pdf?id=${encodeURIComponent(fileId)}`;
+      const resp = await fetch(fileUrl, { method: "GET", credentials: "omit" });
       if (!resp.ok) {
         const errJson = await resp.json().catch(() => null);
         throw new Error(
-          (errJson && errJson.error) || `Failed to fetch PDF (HTTP ${resp.status}).`
+          (errJson && errJson.error) || `Failed to fetch file (HTTP ${resp.status}).`
         );
+      }
+
+      const contentType = (resp.headers.get("Content-Type") || "").toLowerCase();
+      if (state.isImageFile || contentType.startsWith("image/")) {
+        state.isImageFile = true;
+        const blob = await resp.blob();
+        const objUrl = URL.createObjectURL(blob);
+        const img = await new Promise((resolve, reject) => {
+          const el = new Image();
+          el.onload = () => resolve(el);
+          el.onerror = () => reject(new Error("Could not decode this image."));
+          el.src = objUrl;
+        });
+        state.imageObj = img;
+        state.totalPages = 1;
+        state.currentPage = 1;
+        state.fileReady = true;
+        state.pageTexts.set(1, "");
+        pageInput.max = "1";
+        pageCountText.textContent = "/ 1";
+        pdfLoading.hidden = true;
+        pdfError.hidden = true;
+        pdfCanvas.hidden = false;
+        await renderCurrentImage();
+        return;
       }
 
       const arrayBuffer = await resp.arrayBuffer();
       const loadingTask = window.pdfjsLib.getDocument({ data: arrayBuffer });
       state.pdfDoc = await loadingTask.promise;
+      state.fileReady = true;
       state.totalPages = state.pdfDoc.numPages;
       state.currentPage = 1;
 
@@ -255,7 +288,48 @@
     }
   }
 
+  async function renderCurrentImage() {
+    if (!state.imageObj) return;
+    const img = state.imageObj;
+    const origW = img.naturalWidth || img.width;
+    const origH = img.naturalHeight || img.height;
+
+    let cssScale = state.scale;
+    if (state.zoomMode === "fit") {
+      const stageWidth = Math.max(240, pdfStage.clientWidth - 36);
+      cssScale = Math.min(2.0, Math.max(0.25, stageWidth / origW));
+      state.scale = cssScale;
+    }
+    zoomLabel.textContent = `${Math.round(cssScale * 100)}%`;
+
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const drawW = Math.max(1, Math.round(origW * cssScale));
+    const drawH = Math.max(1, Math.round(origH * cssScale));
+
+    pdfCanvas.width = Math.max(1, Math.round(drawW * dpr));
+    pdfCanvas.height = Math.max(1, Math.round(drawH * dpr));
+    pdfCanvas.style.width = `${drawW}px`;
+    pdfCanvas.style.height = `${drawH}px`;
+
+    const ctx = pdfCanvas.getContext("2d");
+    ctx.fillStyle = "#ffffff";
+    ctx.fillRect(0, 0, pdfCanvas.width, pdfCanvas.height);
+    ctx.drawImage(img, 0, 0, pdfCanvas.width, pdfCanvas.height);
+
+    pageInput.value = "1";
+    tutorPageBadge.textContent = "Image";
+    textExtractStatus.textContent = "Image mode (reads text & diagrams)";
+    scannedBanner.hidden = false;
+    scannedBanner.textContent =
+      "Image note loaded — Gemini will read the handwriting, text & diagrams directly from the image.";
+    renderChatFeed();
+    updateControlsDisabled();
+  }
+
   async function renderCurrentPage() {
+    if (state.isImageFile) {
+      return renderCurrentImage();
+    }
     if (!state.pdfDoc) return;
 
     if (state.renderTask) {
@@ -376,13 +450,13 @@
   }
 
   function updateControlsDisabled() {
-    const ready = Boolean(state.pdfDoc);
+    const ready = state.fileReady;
     const onCooldown = Date.now() < state.cooldownUntil;
     const lockTutor = !ready || state.isGenerating || onCooldown;
 
-    prevPageBtn.disabled = !ready || state.currentPage <= 1;
-    nextPageBtn.disabled = !ready || state.currentPage >= state.totalPages;
-    pageInput.disabled = !ready;
+    prevPageBtn.disabled = !ready || state.isImageFile || state.currentPage <= 1;
+    nextPageBtn.disabled = !ready || state.isImageFile || state.currentPage >= state.totalPages;
+    pageInput.disabled = !ready || state.isImageFile;
     zoomOutBtn.disabled = !ready;
     zoomInBtn.disabled = !ready;
     fitWidthBtn.disabled = !ready;
@@ -550,13 +624,13 @@
 
   /* ---------- Call POST /api/teach ---------- */
   async function askTutor(mode, userPrompt = "") {
-    if (!state.pdfDoc || state.isGenerating) return;
+    if (!state.fileReady || state.isGenerating) return;
     if (Date.now() < state.cooldownUntil) return;
 
     const pageNum = state.currentPage;
     const msgs = getPageMessages(pageNum);
     const pageText = state.pageTexts.get(pageNum) || "";
-    const needsImage = pageText.length < SCANNED_TEXT_THRESHOLD;
+    const needsImage = state.isImageFile || pageText.length < SCANNED_TEXT_THRESHOLD;
     const pageImageBase64 = needsImage ? capturePageSnapshotBase64() : "";
 
     // Switch to Tutor tab automatically on mobile so student sees the answer immediately
@@ -698,7 +772,7 @@
 
   let resizeTimer = null;
   window.addEventListener("resize", () => {
-    if (!state.pdfDoc || state.zoomMode !== "fit") return;
+    if (!state.fileReady || state.zoomMode !== "fit") return;
     clearTimeout(resizeTimer);
     resizeTimer = setTimeout(() => renderCurrentPage(), 150);
   });
