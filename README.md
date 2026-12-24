@@ -61,3 +61,18 @@ Caching all 4 preset tutor modes and Gemini-extracted video concepts saves free-
 # GEMINI_API_KEY=...
 npx wrangler dev
 ```
+
+## License
+
+This project is licensed under the **Elastic License 2.0 (ELv2)**.
+
+### You CAN
+- Use, modify, and self-host the software for personal or internal business purposes.
+- Redistribute the software with the license and notices intact.
+
+### You CANNOT
+- Provide the software to third parties as a hosted or managed service.
+- Circumvent license-key functionality.
+- Remove or alter licensing, copyright, or other notices.
+
+See [LICENSE](./LICENSE) for the full terms.

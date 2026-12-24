@@ -1,3 +1,10 @@
+/*
+ * Copyright (c) 2026 Somsubhra Daw
+ * SPDX-License-Identifier: Elastic-2.0
+ * Use of this source code is governed by the Elastic License 2.0
+ * that can be found in the LICENSE file.
+ */
+
 (() => {
   const config = window.APP_CONFIG || {};
   const sampleData = Array.isArray(window.DIRECTORY_DATA) ? window.DIRECTORY_DATA : [];

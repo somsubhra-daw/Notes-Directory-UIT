@@ -1,3 +1,10 @@
+/*
+ * Copyright (c) 2026 Somsubhra Daw
+ * SPDX-License-Identifier: Elastic-2.0
+ * Use of this source code is governed by the Elastic License 2.0
+ * that can be found in the LICENSE file.
+ */
+
 (() => {
   const PDF_WORKER_URL = "https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.worker.min.js";
   const FILE_ID_REGEX = /^[A-Za-z0-9_-]{10,80}$/;
