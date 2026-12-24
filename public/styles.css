@@ -584,7 +584,7 @@ h1, h2, h3, h4 {
 
 /* ---------- Hero ---------- */
 .hero {
-  margin-bottom: 34px;
+  margin-bottom: 22px;
 }
 
 .hero-eyebrow {
@@ -880,6 +880,47 @@ h1, h2, h3, h4 {
   font-size: 0.78rem;
   font-weight: 500;
   color: var(--text-muted);
+}
+
+/* Compact single-row quick shortcuts below search bar */
+.quick-shortcuts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 14px;
+}
+
+.shortcut-pill {
+  padding: 8px 14px;
+  border-radius: 999px;
+  gap: 8px;
+  font-size: 0.92rem;
+  background-color: var(--surface);
+  flex: 0 1 auto;
+}
+
+.shortcut-pill .explore-icon {
+  width: 24px;
+  height: 24px;
+  border-radius: 999px;
+}
+
+.shortcut-pill .explore-icon svg {
+  width: 14px;
+  height: 14px;
+}
+
+@media (max-width: 520px) {
+  .quick-shortcuts {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .shortcut-pill {
+    justify-content: center;
+    padding: 9px 10px;
+    border-radius: 12px;
+  }
 }
 
 .explore-grid {

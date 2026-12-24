@@ -275,21 +275,17 @@
     configurePdfWorker();
 
     try {
-      pdfLoadingText.textContent = state.isImageFile
-        ? "Loading image from Google Drive…"
-        : "Loading PDF from Google Drive…";
       const fileUrl = `/api/pdf?id=${encodeURIComponent(fileId)}`;
-      const resp = await fetch(fileUrl, { method: "GET", credentials: "omit" });
-      if (!resp.ok) {
-        const errJson = await resp.json().catch(() => null);
-        throw new Error(
-          (errJson && errJson.error) || `Failed to fetch file (HTTP ${resp.status}).`
-        );
-      }
 
-      const contentType = (resp.headers.get("Content-Type") || "").toLowerCase();
-      if (state.isImageFile || contentType.startsWith("image/")) {
-        state.isImageFile = true;
+      if (state.isImageFile) {
+        pdfLoadingText.textContent = "Loading image from Google Drive…";
+        const resp = await fetch(fileUrl, { method: "GET", credentials: "omit" });
+        if (!resp.ok) {
+          const errJson = await resp.json().catch(() => null);
+          throw new Error(
+            (errJson && errJson.error) || `Failed to fetch file (HTTP ${resp.status}).`
+          );
+        }
         const blob = await resp.blob();
         const objUrl = URL.createObjectURL(blob);
         const img = await new Promise((resolve, reject) => {
@@ -312,9 +308,53 @@
         return;
       }
 
-      const arrayBuffer = await resp.arrayBuffer();
-      const loadingTask = window.pdfjsLib.getDocument({ data: arrayBuffer });
-      state.pdfDoc = await loadingTask.promise;
+      // Fast path: stream & Range-load PDF directly via pdf.js (Page 1 renders ASAP!)
+      pdfLoadingText.textContent = "Streaming PDF for fast viewing…";
+      try {
+        const streamTask = window.pdfjsLib.getDocument({
+          url: fileUrl,
+          rangeChunkSize: 262144, // 256 KB chunks
+          disableStream: false,
+          disableAutoFetch: true,
+        });
+        state.pdfDoc = await streamTask.promise;
+      } catch {
+        // Fallback: fetch full file cleanly (also handles image files missing format param)
+        const resp = await fetch(fileUrl, { method: "GET", credentials: "omit" });
+        if (!resp.ok) {
+          const errJson = await resp.json().catch(() => null);
+          throw new Error(
+            (errJson && errJson.error) || `Failed to fetch file (HTTP ${resp.status}).`
+          );
+        }
+        const ct = (resp.headers.get("Content-Type") || "").toLowerCase();
+        if (ct.startsWith("image/")) {
+          state.isImageFile = true;
+          const blob = await resp.blob();
+          const objUrl = URL.createObjectURL(blob);
+          const img = await new Promise((resolve, reject) => {
+            const el = new Image();
+            el.onload = () => resolve(el);
+            el.onerror = () => reject(new Error("Could not decode this image."));
+            el.src = objUrl;
+          });
+          state.imageObj = img;
+          state.totalPages = 1;
+          state.currentPage = 1;
+          state.fileReady = true;
+          state.pageTexts.set(1, "");
+          pageInput.max = "1";
+          pageCountText.textContent = "/ 1";
+          pdfLoading.hidden = true;
+          pdfError.hidden = true;
+          pdfCanvas.hidden = false;
+          await renderCurrentImage();
+          return;
+        }
+        const arrayBuffer = await resp.arrayBuffer();
+        state.pdfDoc = await window.pdfjsLib.getDocument({ data: arrayBuffer }).promise;
+      }
+
       state.fileReady = true;
       state.totalPages = state.pdfDoc.numPages;
       state.currentPage = 1;
@@ -366,10 +406,8 @@
     pageInput.value = "1";
     tutorPageBadge.textContent = "Image";
     chatInput.placeholder = "Ask a doubt about this image...";
-    textExtractStatus.textContent = "Image mode (reads text & diagrams)";
-    scannedBanner.hidden = false;
-    scannedBanner.textContent =
-      "Image note loaded — Gemini will read the handwriting, text & diagrams directly from the image.";
+    textExtractStatus.textContent = "Full image mode";
+    scannedBanner.hidden = true;
     renderChatFeed();
     updateControlsDisabled();
   }
@@ -408,9 +446,14 @@
         zoomLabel.textContent = `${Math.round(cssScale * 100)}%`;
       }
 
-      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      let dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const rawViewport = page.getViewport({ scale: cssScale * dpr });
+      // Prevent oversized mobile canvas allocation on giant scanned pages
+      if (rawViewport.width * rawViewport.height > 8_000_000) {
+        dpr = Math.max(1, Math.sqrt(8_000_000 / ((rawViewport.width / dpr) * (rawViewport.height / dpr))));
+      }
       const viewport = page.getViewport({ scale: cssScale * dpr });
-      const ctx = pdfCanvas.getContext("2d");
+      const ctx = pdfCanvas.getContext("2d", { alpha: false });
 
       pdfCanvas.width = Math.floor(viewport.width);
       pdfCanvas.height = Math.floor(viewport.height);
@@ -422,9 +465,17 @@
       await renderTask.promise;
       state.renderTask = null;
 
-      await extractTextForPage(pageNum, page);
+      // Update status cleanly — full PDF is read directly by Gemini Files API
+      textExtractStatus.textContent = `Full PDF mode · ${state.totalPages} ${state.totalPages === 1 ? "page" : "pages"}`;
+      scannedBanner.hidden = true;
+
       renderChatFeed();
       updateControlsDisabled();
+
+      // Silently prefetch the next page so Next Page flips feel instant
+      if (pageNum < state.totalPages) {
+        state.pdfDoc.getPage(pageNum + 1).catch(() => {});
+      }
     } catch (err) {
       if (err && err.name === "RenderingCancelledException") return;
       textExtractStatus.textContent = "Render error";
@@ -701,7 +752,12 @@
           pill.textContent = "Cached";
           metaLeft.appendChild(pill);
         }
-        if (msg.usedImage) {
+        if (msg.fullPdf) {
+          const docPill = document.createElement("span");
+          docPill.className = "msg-pill is-scan";
+          docPill.textContent = state.isImageFile ? "Image" : "Full PDF";
+          metaLeft.appendChild(docPill);
+        } else if (msg.usedImage) {
           const scanPill = document.createElement("span");
           scanPill.className = "msg-pill is-scan";
           scanPill.textContent = state.isImageFile ? "Image" : "Scanned";
@@ -739,22 +795,22 @@
     if (state.isGenerating) {
       const loadingCard = document.createElement("div");
       loadingCard.className = "msg-card msg-loading";
-      loadingCard.innerHTML = `<div class="preview-spinner" aria-hidden="true"></div><span>Thinking through Page ${state.currentPage}…</span>`;
+      const label = state.isImageFile
+        ? "Reading full image with Gemini…"
+        : `Reading full PDF (focus: Page ${state.currentPage})…`;
+      loadingCard.innerHTML = `<div class="preview-spinner" aria-hidden="true"></div><span>${label}</span>`;
       chatFeed.appendChild(loadingCard);
       loadingCard.scrollIntoView({ behavior: "smooth", block: "end" });
     }
   }
 
-  /* ---------- Call POST /api/teach ---------- */
+  /* ---------- Call POST /api/teach (Full PDF uploaded once via Gemini Files API) ---------- */
   async function askTutor(mode, userPrompt = "") {
     if (!state.fileReady || state.isGenerating) return;
     if (Date.now() < state.cooldownUntil) return;
 
     const pageNum = state.currentPage;
     const msgs = getPageMessages(pageNum);
-    const pageText = state.pageTexts.get(pageNum) || "";
-    const needsImage = state.isImageFile || pageText.length < SCANNED_TEXT_THRESHOLD;
-    const pageImageBase64 = needsImage ? capturePageSnapshotBase64() : "";
 
     // Switch to Tutor tab automatically on mobile so student sees the answer immediately
     if (window.matchMedia("(max-width: 860px)").matches) {
@@ -790,8 +846,6 @@
         body: JSON.stringify({
           fileId,
           pageNum,
-          pageText,
-          pageImageBase64: pageImageBase64 || undefined,
           mode,
           userPrompt,
           chatHistory: historyForRequest,
@@ -812,7 +866,7 @@
           mode,
           text: data.reply || "",
           cached: Boolean(data.cached),
-          usedImage: Boolean(pageImageBase64),
+          fullPdf: Boolean(data.fullPdf),
         });
         if (!data.cached && mode === "followup") {
           startCooldown(CLIENT_COOLDOWN_MS);

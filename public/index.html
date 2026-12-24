@@ -16,6 +16,8 @@
   <title>University Institute of Technology · Burdwan University — CSE Notes &amp; PYQs</title>
   <meta name="description" content="CSE Notes, PYQs & study resources for University Institute of Technology, Burdwan University." />
   <link rel="icon" type="image/png" href="Logo_of_UIT.png" />
+  <link rel="preconnect" href="https://drive.google.com" crossorigin />
+  <link rel="preconnect" href="https://docs.google.com" crossorigin />
   <link rel="apple-touch-icon" href="icon-192.png" />
   <link rel="manifest" href="manifest.webmanifest" />
   <link rel="preload" href="fonts/ZenDots-Regular.ttf" as="font" type="font/ttf" crossorigin />
@@ -114,7 +116,7 @@
         <span class="hero-accent">all in one place.</span>
       </h1>
       <p class="hero-subtitle">
-        Notes, previous year questions and study resources — preview PDFs right here before downloading.
+        Notes, PYQs &amp; AI study tools — preview PDFs fast before downloading.
         <span class="hero-credit">Made with <span aria-label="love">❤️</span>, last-minute caffeine &amp; questionable attendance by <strong>Roll No 56</strong>.</span>
       </p>
 
@@ -145,24 +147,8 @@
         </button>
         <kbd class="search-shortcut" aria-hidden="true">Ctrl K</kbd>
       </div>
-    </section>
-
-    <!-- Browse Semesters (only non-empty semesters shown) -->
-    <section id="semestersNavSection" class="home-section" aria-label="Browse semesters" hidden>
-      <div class="section-head-row">
-        <h2 class="section-heading">Browse semesters</h2>
-        <button type="button" id="showAllSemBtn" class="text-link-btn" hidden>Show all</button>
-      </div>
-      <div id="semesterGrid" class="semester-grid">
-        <!-- Populated dynamically -->
-      </div>
-    </section>
-
-    <!-- Explore Resources (2x2 clean grid matching screenshot) -->
-    <section class="home-section" aria-label="Explore resources">
-      <h2 class="section-heading">Explore resources</h2>
-      <div class="explore-grid">
-        <button type="button" class="explore-card" data-explore="notes">
+      <div class="quick-shortcuts" aria-label="Quick resource shortcuts">
+        <button type="button" class="explore-card shortcut-pill" data-explore="notes">
           <span class="explore-icon" aria-hidden="true">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
               <path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z"></path>
@@ -171,10 +157,10 @@
               <line x1="16" y1="17" x2="8" y2="17"></line>
             </svg>
           </span>
-          <span class="explore-text">Class Notes</span>
+          <span class="explore-text">Notes</span>
         </button>
 
-        <button type="button" class="explore-card" data-explore="pyqs">
+        <button type="button" class="explore-card shortcut-pill" data-explore="pyqs">
           <span class="explore-icon" aria-hidden="true">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
               <path d="M9 5H7a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2"></path>
@@ -186,7 +172,7 @@
           <span class="explore-text">PYQs</span>
         </button>
 
-        <button type="button" class="explore-card" data-explore="recent">
+        <button type="button" class="explore-card shortcut-pill" data-explore="recent">
           <span class="explore-icon" aria-hidden="true">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
               <circle cx="12" cy="12" r="10"></circle>
@@ -196,7 +182,7 @@
           <span class="explore-text">Recently Added</span>
         </button>
 
-        <button type="button" class="explore-card" data-explore="upload">
+        <button type="button" class="explore-card shortcut-pill" data-explore="upload">
           <span class="explore-icon" aria-hidden="true">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
               <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
@@ -204,8 +190,19 @@
               <line x1="12" y1="3" x2="12" y2="15"></line>
             </svg>
           </span>
-          <span class="explore-text">Upload Notes</span>
+          <span class="explore-text">Upload</span>
         </button>
+      </div>
+    </section>
+
+    <!-- Browse Semesters (only non-empty semesters shown) -->
+    <section id="semestersNavSection" class="home-section" aria-label="Browse semesters" hidden>
+      <div class="section-head-row">
+        <h2 class="section-heading">Semesters</h2>
+        <button type="button" id="showAllSemBtn" class="text-link-btn" hidden>Show all</button>
+      </div>
+      <div id="semesterGrid" class="semester-grid">
+        <!-- Populated dynamically -->
       </div>
     </section>
 
@@ -349,7 +346,7 @@
             <line x1="12" y1="3" x2="12" y2="15"></line>
           </svg>
         </div>
-        <p class="drop-zone-title">Click to choose files or drag &amp; drop (multi-upload, up to 10)</p>
+        <p class="drop-zone-title">Click or drag &amp; drop — max 50 MB per file, up to 10 files at once</p>
         <p class="drop-zone-hint">Images (JPG, PNG, WebP, GIF, BMP, TIFF, AVIF, HEIC) &amp; Documents (PDF, DOC/DOCX, PPT/PPTX, XLS/XLSX, ODT/ODP/ODS, RTF, TXT, MD, CSV)</p>
       </div>
 

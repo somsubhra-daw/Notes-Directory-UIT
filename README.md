@@ -10,10 +10,12 @@ Browser
  ├── /tutor.html?id=...        → public/tutor.html (split-screen pdf.js + Gemini AI Tutor)
  └── /api/*                    → src/worker.js (Cloudflare Worker)
        ├── GET  /api/directory → Proxies Google Apps Script (POST + secret token, cached)
-       ├── POST /api/upload    → Validates file type/magic bytes → RECENTLY UPLOADED (UNORGANISED)
-       ├── GET  /api/pdf?id=   → CORS-safe Google Drive PDF proxy for pdf.js
-       ├── POST /api/teach     → Calls Gemini Flash-Lite (Interactions API) + KV cache (30d)
-       ├── POST /api/video-concepts → Extracts 3–5 core concepts via Gemini + KV cache (30d)
+       ├── POST /api/upload-init   → Starts direct-to-Drive resumable upload (up to 50 MB/file, 10/batch)
+       ├── POST /api/upload-finish → Finalizes resumable upload & clears directory cache
+       ├── POST /api/upload        → Legacy base64 fallback (<= 6 MB)
+       ├── GET  /api/pdf?id=       → Streaming, Range-aware Google Drive PDF proxy (up to 50 MB)
+       ├── POST /api/teach         → Full-PDF Gemini Files API + Interactions API + KV cache (46h URI / 30d lessons)
+       ├── POST /api/video-concepts → Sample-based Gemini core concept extractor + KV cache (30d)
        └── GET  /api/videos?id=&q=  → YouTube Data API v3 lecture finder + KV cache (14d)
 ```
 

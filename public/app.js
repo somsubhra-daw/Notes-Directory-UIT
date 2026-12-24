@@ -14,8 +14,9 @@
   const isFileProtocol = window.location.protocol === "file:";
   const TEACHABLE_IMAGE_FORMATS = new Set(["JPG", "JPEG", "PNG", "WEBP", "GIF", "BMP"]);
   const ALLOWED_HOSTS = new Set(["drive.google.com", "docs.google.com"]);
-  const MAX_RAW_SELECT_BYTES = 25 * 1024 * 1024; // 25 MB before compression
-  const MAX_UPLOAD_BYTES = 6 * 1024 * 1024; // 6 MB after compression
+  const MAX_RAW_SELECT_BYTES = 50 * 1024 * 1024; // 50 MB max per file before compression
+  const MAX_UPLOAD_BYTES = 50 * 1024 * 1024; // 50 MB max per file (direct resumable upload)
+  const MAX_LEGACY_UPLOAD_BYTES = 6 * 1024 * 1024; // 6 MB base64 fallback limit
   const MAX_FILES_PER_BATCH = 10;
 
   const IMAGE_EXTS = new Set(["jpg", "jpeg", "png", "webp", "gif", "bmp", "tif", "tiff", "avif", "heic", "heif"]);
@@ -1134,11 +1135,11 @@
       outMime = "image/jpeg";
     }
 
-    // Extra readability-safe step if still above the 6 MB server limit
-    if (blob && blob.size > MAX_UPLOAD_BYTES) {
+    // Extra readability-safe step if still above 50 MB (or very large image)
+    if (blob && blob.size > MAX_LEGACY_UPLOAD_BYTES) {
       const tighterQuality = outMime === "image/webp" ? 0.5 : 0.52;
       const smallerBlob = await canvasToBlob(canvas, outMime, tighterQuality);
-      if (smallerBlob) {
+      if (smallerBlob && smallerBlob.size < blob.size) {
         blob = smallerBlob;
       }
     }
@@ -1192,7 +1193,7 @@
 
     if (file.size > MAX_RAW_SELECT_BYTES) {
       item.status = "error";
-      item.errorMsg = "Exceeds 25 MB limit before compression.";
+      item.errorMsg = "Exceeds 50 MB max file size limit.";
       renderUploadQueue();
       return;
     }
@@ -1242,7 +1243,7 @@
       if (outBlob.size > MAX_UPLOAD_BYTES) {
         revokeItemPreview(item);
         item.status = "error";
-        item.errorMsg = `${formatBytes(outBlob.size)} after compression (max 6 MB).`;
+        item.errorMsg = `${formatBytes(outBlob.size)} exceeds the 50 MB max limit.`;
         renderUploadQueue();
         return;
       }
@@ -1302,6 +1303,107 @@
     }
   }
 
+  function putBinaryWithProgress(uploadUrl, blob, mimeType, onProgress) {
+    return new Promise((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      xhr.open("PUT", uploadUrl, true);
+      xhr.setRequestHeader("Content-Type", mimeType || "application/octet-stream");
+      xhr.upload.onprogress = (ev) => {
+        if (ev.lengthComputable && typeof onProgress === "function") {
+          onProgress(Math.min(99, Math.round((ev.loaded / ev.total) * 100)));
+        }
+      };
+      xhr.onload = () => {
+        if (xhr.status >= 200 && xhr.status < 300) {
+          try {
+            resolve(JSON.parse(xhr.responseText || "{}"));
+          } catch {
+            resolve({});
+          }
+        } else {
+          reject(new Error(`Google Drive upload failed (HTTP ${xhr.status}).`));
+        }
+      };
+      xhr.onerror = () => reject(new Error("Direct upload to Google Drive was blocked or lost connection."));
+      xhr.send(blob);
+    });
+  }
+
+  async function uploadSingleFileWithResumable(item, tag, onProgress) {
+    // Try direct 50 MB resumable upload first
+    const initResp = await fetch("/api/upload-init", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      credentials: "omit",
+      body: JSON.stringify({
+        fileName: item.fileName,
+        mimeType: item.mimeType,
+        fileSize: item.blob.size,
+        tag,
+      }),
+    });
+    const initData = await initResp.json().catch(() => null);
+
+    if (initResp.ok && initData && initData.ok && initData.uploadUrl) {
+      const driveMeta = await putBinaryWithProgress(
+        initData.uploadUrl,
+        item.blob,
+        initData.mimeType || item.mimeType,
+        onProgress
+      );
+      if (!driveMeta || !driveMeta.id) {
+        throw new Error("Google Drive did not return the uploaded file ID.");
+      }
+      const finishResp = await fetch("/api/upload-finish", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        credentials: "omit",
+        body: JSON.stringify({ fileId: driveMeta.id }),
+      });
+      const finishData = await finishResp.json().catch(() => null);
+      if (!finishResp.ok || !finishData || finishData.error || !finishData.ok) {
+        throw new Error(
+          (finishData && finishData.error) || "Upload finished but could not save metadata."
+        );
+      }
+      if (typeof onProgress === "function") onProgress(100);
+      return finishData.file || null;
+    }
+
+    // Fallback to legacy base64 upload ONLY when <= 6 MB and resumable isn't deployed in Apps Script yet
+    if (initResp.status === 501 || (initData && initData.fallbackLegacy)) {
+      if (item.blob.size > MAX_LEGACY_UPLOAD_BYTES) {
+        throw new Error(
+          "Files over 6 MB require updating Code.gs with upload_init/upload_finish for 50 MB direct uploads."
+        );
+      }
+      const dataBase64 = await blobToBase64(item.blob);
+      const response = await fetch(uploadEndpoint, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        credentials: "omit",
+        body: JSON.stringify({
+          fileName: item.fileName,
+          mimeType: item.mimeType,
+          dataBase64,
+          tag,
+        }),
+      });
+      const result = await response.json().catch(() => null);
+      if (!response.ok || !result || result.error || !result.ok) {
+        throw new Error(
+          result && result.error ? result.error : `Upload failed (HTTP ${response.status})`
+        );
+      }
+      if (typeof onProgress === "function") onProgress(100);
+      return result.file || null;
+    }
+
+    throw new Error(
+      (initData && initData.error) || `Could not start upload (HTTP ${initResp.status}).`
+    );
+  }
+
   function blobToBase64(blob) {
     return new Promise((resolve, reject) => {
       const reader = new FileReader();
@@ -1343,33 +1445,21 @@
       renderUploadQueue();
 
       try {
-        const dataBase64 = await blobToBase64(item.blob);
-        const response = await fetch(uploadEndpoint, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          credentials: "omit",
-          body: JSON.stringify({
-            fileName: item.fileName,
-            mimeType: item.mimeType,
-            dataBase64,
-            tag,
-          }),
-        });
-
-        const result = await response.json().catch(() => null);
-        if (!response.ok || !result || result.error || !result.ok) {
-          throw new Error(
-            result && result.error ? result.error : `Upload failed (HTTP ${response.status})`
-          );
-        }
+        const uploadedFile = await uploadSingleFileWithResumable(
+          item,
+          tag,
+          (pct) => {
+            submitUploadBtn.textContent = `Uploading ${i + 1}/${readyItems.length} (${pct}%)…`;
+          }
+        );
 
         item.status = "done";
         uploadedCount += 1;
         if (state.storageBytes !== null && item.blob) {
           state.storageBytes += item.blob.size;
         }
-        if (result.file) {
-          state.recentlyUploaded.unshift(result.file);
+        if (uploadedFile) {
+          state.recentlyUploaded.unshift(uploadedFile);
         }
       } catch (err) {
         item.status = "error";
