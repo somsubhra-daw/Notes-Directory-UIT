@@ -184,14 +184,17 @@
 
       <!-- Follow-up Chat Input -->
       <form id="chatForm" class="chat-form">
-        <textarea
-          id="chatInput"
-          class="chat-input"
-          rows="1"
-          maxlength="1000"
-          placeholder="Ask a doubt about this page…"
-          disabled
-        ></textarea>
+        <div class="chat-input-wrap">
+          <textarea
+            id="chatInput"
+            class="chat-input"
+            rows="1"
+            maxlength="200"
+            placeholder="Ask a doubt about Page 1..."
+            disabled
+          ></textarea>
+          <span id="chatCharCount" class="chat-char-count" aria-live="polite">0/200</span>
+        </div>
         <button type="submit" id="sendChatBtn" class="send-btn" disabled aria-label="Send question">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <line x1="22" y1="2" x2="11" y2="13"></line>
@@ -199,6 +202,7 @@
           </svg>
         </button>
       </form>
+      <p id="chatValidationHint" class="cooldown-hint is-validation" hidden></p>
       <p id="cooldownHint" class="cooldown-hint" hidden></p>
     </section>
   </main>

@@ -2,7 +2,10 @@
   const PDF_WORKER_URL = "https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.worker.min.js";
   const FILE_ID_REGEX = /^[A-Za-z0-9_-]{10,80}$/;
   const SCANNED_TEXT_THRESHOLD = 30;
-  const CLIENT_COOLDOWN_MS = 4000;
+  const CLIENT_COOLDOWN_MS = 5000;
+  const MIN_FOLLOWUP_CHARS = 4;
+  const MAX_FOLLOWUP_CHARS = 200;
+  const MAX_CLIENT_HISTORY = 4;
   const SPLIT_STORAGE_KEY = "uit_tutor_pdf_split";
 
   const MODE_LABELS = {
@@ -46,6 +49,8 @@
   const chatFeed = document.getElementById("chatFeed");
   const chatForm = document.getElementById("chatForm");
   const chatInput = document.getElementById("chatInput");
+  const chatCharCount = document.getElementById("chatCharCount");
+  const chatValidationHint = document.getElementById("chatValidationHint");
   const sendChatBtn = document.getElementById("sendChatBtn");
   const cooldownHint = document.getElementById("cooldownHint");
   const toastEl = document.getElementById("toast");
@@ -318,6 +323,7 @@
 
     pageInput.value = "1";
     tutorPageBadge.textContent = "Image";
+    chatInput.placeholder = "Ask a doubt about this image...";
     textExtractStatus.textContent = "Image mode (reads text & diagrams)";
     scannedBanner.hidden = false;
     scannedBanner.textContent =
@@ -344,6 +350,7 @@
     const pageNum = state.currentPage;
     pageInput.value = String(pageNum);
     tutorPageBadge.textContent = `Page ${pageNum}`;
+    chatInput.placeholder = `Ask a doubt about Page ${pageNum}...`;
 
     try {
       const page = await state.pdfDoc.getPage(pageNum);
@@ -643,10 +650,13 @@
       });
     }
 
-    const historyForRequest = msgs
-      .filter((m) => m.role === "user" || m.role === "assistant")
-      .slice(-8)
-      .map((m) => ({ role: m.role, text: m.text }));
+    const historyForRequest =
+      mode === "followup"
+        ? msgs
+            .filter((m) => m.role === "user" || m.role === "assistant")
+            .slice(-MAX_CLIENT_HISTORY)
+            .map((m) => ({ role: m.role, text: m.text }))
+        : [];
 
     if (mode === "followup") {
       msgs.push({ role: "user", text: userPrompt });
@@ -688,8 +698,10 @@
           cached: Boolean(data.cached),
           usedImage: Boolean(pageImageBase64),
         });
-        if (!data.cached) {
+        if (!data.cached && mode === "followup") {
           startCooldown(CLIENT_COOLDOWN_MS);
+        } else if (!data.cached) {
+          startCooldown(3000);
         }
       }
     } catch {
@@ -742,12 +754,31 @@
     renderChatFeed();
   });
 
+  function updateCharCounter() {
+    if (!chatCharCount) return;
+    const len = chatInput.value.length;
+    chatCharCount.textContent = `${len}/${MAX_FOLLOWUP_CHARS}`;
+    chatCharCount.classList.toggle("is-near-limit", len >= 180);
+  }
+
   chatForm.addEventListener("submit", (event) => {
     event.preventDefault();
     const text = chatInput.value.trim();
-    if (!text) return;
+    if (text.length < MIN_FOLLOWUP_CHARS || text.length > MAX_FOLLOWUP_CHARS) {
+      if (chatValidationHint) {
+        chatValidationHint.textContent =
+          "Please ask a short question (4–200 characters) about this page.";
+        chatValidationHint.hidden = false;
+      }
+      return;
+    }
+    if (chatValidationHint) {
+      chatValidationHint.hidden = true;
+      chatValidationHint.textContent = "";
+    }
     chatInput.value = "";
     chatInput.style.height = "";
+    updateCharCounter();
     askTutor("followup", text);
   });
 
@@ -761,6 +792,14 @@
   chatInput.addEventListener("input", () => {
     chatInput.style.height = "auto";
     chatInput.style.height = `${Math.min(120, chatInput.scrollHeight)}px`;
+    updateCharCounter();
+    if (chatValidationHint && !chatValidationHint.hidden) {
+      const len = chatInput.value.trim().length;
+      if (len >= MIN_FOLLOWUP_CHARS && len <= MAX_FOLLOWUP_CHARS) {
+        chatValidationHint.hidden = true;
+        chatValidationHint.textContent = "";
+      }
+    }
   });
 
   document.addEventListener("keydown", (event) => {
