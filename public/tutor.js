@@ -543,34 +543,106 @@
   }
 
   function renderRichContent(containerEl, markdownText) {
-    if (window.marked && window.DOMPurify) {
-      const html = window.marked.parse(String(markdownText || ""), {
-        gfm: true,
-        breaks: true,
-      });
-      containerEl.innerHTML = window.DOMPurify.sanitize(html, {
-        USE_PROFILES: { html: true },
-      });
-    } else {
-      containerEl.textContent = String(markdownText || "");
+    const raw = String(markdownText || "").replace(/\r\n/g, "\n");
+    if (!window.marked || !window.DOMPurify) {
+      containerEl.textContent = raw;
+      return;
     }
 
-    if (typeof window.renderMathInElement === "function") {
-      try {
-        window.renderMathInElement(containerEl, {
-          delimiters: [
-            { left: "$$", right: "$$", display: true },
-            { left: "$", right: "$", display: false },
-            { left: "\\(", right: "\\)", display: false },
-            { left: "\\[", right: "\\]", display: true },
-          ],
-          throwOnError: false,
-          ignoredTags: ["script", "noscript", "style", "textarea", "pre", "code"],
-        });
-      } catch {
-        // Leave raw math text if KaTeX hits an unexpected token
+    // 1. Protect code blocks & inline code so `$` inside code is untouched
+    const codeTokens = [];
+    const stashCode = (match) => {
+      const id = `@@CODE_TOKEN_${codeTokens.length}@@`;
+      codeTokens.push(match);
+      return id;
+    };
+    let protectedMd = raw
+      .replace(/```[\s\S]*?```/g, stashCode)
+      .replace(/`[^`\n]+`/g, stashCode);
+
+    // 2. Protect LaTeX math BEFORE marked.parse() so `_`, `*`, `\\`, and `<` aren't mangled
+    const mathTokens = [];
+    const stashMath = (match, isDisplay) => {
+      const id = `@@MATH_TOKEN_${mathTokens.length}@@`;
+      mathTokens.push({ raw: match, isDisplay });
+      return id;
+    };
+
+    // Display math first ($$...$$ and \[...\])
+    protectedMd = protectedMd
+      .replace(/\$\$([\s\S]+?)\$\$/g, (m) => stashMath(m, true))
+      .replace(/\\\[([\s\S]+?)\\\]/g, (m) => stashMath(m, true));
+
+    // Inline math ($...$ and \(...\)) — avoid matching lone currency like "$5 and $10"
+    protectedMd = protectedMd
+      .replace(/\\\(([\s\S]+?)\\\)/g, (m) => stashMath(m, false))
+      .replace(/(^|[^\\$])\$(?!\s)([^\n$]+?)(?<!\s)\$(?!\$|\d)/g, (full, prefix, inner) => {
+        // Keep the leading char outside the token
+        const token = stashMath(`$${inner}$`, false);
+        return `${prefix}${token}`;
+      });
+
+    // 3. Restore code tokens so marked renders code blocks properly
+    protectedMd = protectedMd.replace(/@@CODE_TOKEN_(\d+)@@/g, (_, idx) => codeTokens[Number(idx)] || "");
+
+    // 4. Parse Markdown & sanitize strictly with DOMPurify
+    const html = window.marked.parse(protectedMd, {
+      gfm: true,
+      breaks: true,
+    });
+    containerEl.innerHTML = window.DOMPurify.sanitize(html, {
+      USE_PROFILES: { html: true },
+    });
+
+    // 5. Restore exact un-mangled LaTeX safely inside text nodes (or rendered directly by KaTeX)
+    const walker = document.createTreeWalker(containerEl, NodeFilter.SHOW_TEXT);
+    const nodesToReplace = [];
+    let current;
+    while ((current = walker.nextNode())) {
+      if (current.nodeValue && current.nodeValue.includes("@@MATH_TOKEN_")) {
+        nodesToReplace.push(current);
       }
     }
+
+    nodesToReplace.forEach((textNode) => {
+      const text = textNode.nodeValue || "";
+      const parts = text.split(/(@@MATH_TOKEN_\d+@@)/g);
+      const frag = document.createDocumentFragment();
+      parts.forEach((part) => {
+        const match = part.match(/^@@MATH_TOKEN_(\d+)@@$/);
+        if (!match) {
+          if (part) frag.appendChild(document.createTextNode(part));
+          return;
+        }
+        const entry = mathTokens[Number(match[1])];
+        if (!entry) return;
+
+        // Render directly via KaTeX when available for zero flicker / glitch-free output
+        if (window.katex && typeof window.katex.renderToString === "function") {
+          const expr = entry.raw
+            .replace(/^\$\$|\$\$$/g, "")
+            .replace(/^\\\[|\\\]$/g, "")
+            .replace(/^\$|\$$/g, "")
+            .replace(/^\\\(|\\\)$/g, "")
+            .trim();
+          const span = document.createElement("span");
+          span.className = entry.isDisplay ? "math-display-wrap" : "math-inline-wrap";
+          try {
+            span.innerHTML = window.katex.renderToString(expr, {
+              displayMode: entry.isDisplay,
+              throwOnError: false,
+              strict: "ignore",
+            });
+            frag.appendChild(span);
+            return;
+          } catch {
+            // Fall through to raw text
+          }
+        }
+        frag.appendChild(document.createTextNode(entry.raw));
+      });
+      textNode.parentNode?.replaceChild(frag, textNode);
+    });
   }
 
   function getPageMessages(pageNum) {
@@ -612,7 +684,9 @@
         const metaLeft = document.createElement("div");
         metaLeft.className = "msg-meta-left";
         const label = MODE_LABELS[msg.mode] || "Tutor";
-        metaLeft.textContent = `${label} · Page ${state.currentPage}`;
+        metaLeft.textContent = state.isImageFile
+          ? `${label} · Image`
+          : `${label} · Page ${state.currentPage}`;
 
         if (msg.cached) {
           const pill = document.createElement("span");
@@ -623,7 +697,7 @@
         if (msg.usedImage) {
           const scanPill = document.createElement("span");
           scanPill.className = "msg-pill is-scan";
-          scanPill.textContent = "Scanned";
+          scanPill.textContent = state.isImageFile ? "Image" : "Scanned";
           metaLeft.appendChild(scanPill);
         }
 
