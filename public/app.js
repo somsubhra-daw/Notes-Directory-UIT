@@ -68,6 +68,10 @@
   const compressionMode = document.getElementById("compressionMode");
   const uploadTagInput = document.getElementById("uploadTagInput");
   const uploadError = document.getElementById("uploadError");
+  const uploadBatchProgress = document.getElementById("uploadBatchProgress");
+  const batchProgressLabel = document.getElementById("batchProgressLabel");
+  const batchProgressMeta = document.getElementById("batchProgressMeta");
+  const batchProgressFill = document.getElementById("batchProgressFill");
   const uploadQueueWrap = document.getElementById("uploadQueueWrap");
   const uploadSummaryText = document.getElementById("uploadSummaryText");
   const clearQueueBtn = document.getElementById("clearQueueBtn");
@@ -124,9 +128,12 @@
   };
 
   let toastTimer = null;
-  let uploadQueue = []; // array of { id, rawFile, ext, fileName, mimeType, blob, previewUrl, isImage, statsText, note, status, errorMsg }
+  let uploadQueue = []; // array of { id, rawFile, ext, fileName, mimeType, blob, previewUrl, isImage, statsText, note, status, errorMsg, progress, loadedBytes, speedText }
   let uploadQueueSeq = 0;
   let isUploadingBatch = false;
+  let resumableUnsupported = false; // cached if Apps Script returns 501 once
+  const MAX_PARALLEL_OPTIMIZE = 3;
+  const MAX_PARALLEL_UPLOADS = 3;
 
   const ICONS = {
     notes: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20"></path></svg>`,
@@ -884,6 +891,15 @@
     compressionMode.value = "max";
     uploadError.hidden = true;
     uploadError.textContent = "";
+    if (uploadBatchProgress) {
+      uploadBatchProgress.hidden = true;
+      if (batchProgressFill) {
+        batchProgressFill.style.width = "0%";
+        batchProgressFill.classList.remove("is-active", "is-done");
+      }
+      if (batchProgressLabel) batchProgressLabel.textContent = "Preparing upload…";
+      if (batchProgressMeta) batchProgressMeta.textContent = "0%";
+    }
     renderUploadQueue();
   }
 
@@ -951,7 +967,7 @@
         let statusClass = "queue-status-pill";
         if (item.status === "processing") statusText = "Optimizing…";
         else if (isUploading) {
-          statusText = "Uploading…";
+          statusText = `${item.progress || 0}%`;
           statusClass += " is-uploading";
         } else if (isDone) {
           statusText = "Uploaded";
@@ -965,21 +981,36 @@
           ? `<p class="preview-stats is-error-text">${escapeHtml(item.errorMsg || "Invalid file")}</p>`
           : `<p class="preview-stats">${escapeHtml(item.statsText || "")}</p>`;
         const noteLine = item.note ? `<p class="preview-note">${escapeHtml(item.note)}</p>` : "";
+        const progressLine =
+          isUploading
+            ? `
+              <div class="item-progress-wrap" data-progress-for="${item.id}">
+                <div class="progress-track">
+                  <div class="progress-fill is-active" data-bar-for="${item.id}" style="width: ${item.progress || 0}%"></div>
+                </div>
+                <div class="item-progress-meta">
+                  <span data-bytes-for="${item.id}">${formatBytes(item.loadedBytes || 0)} / ${formatBytes(item.blob ? item.blob.size : 0)}</span>
+                  <span data-speed-for="${item.id}">${escapeHtml(item.speedText || "Starting…")}</span>
+                </div>
+              </div>
+            `
+            : "";
         const removeBtn =
           !isUploadingBatch && !isDone
             ? `<button type="button" class="queue-remove-btn" data-remove-id="${item.id}" aria-label="Remove ${escapeHtml(item.fileName)}">${ICONS.close}</button>`
             : "";
 
         return `
-          <li class="${cardClass}">
+          <li class="${cardClass}" data-card-id="${item.id}">
             ${thumbHtml}
             <div class="preview-details">
               <p class="preview-name">${escapeHtml(item.fileName)}</p>
               ${statsLine}
               ${noteLine}
+              ${progressLine}
             </div>
             <div class="queue-item-actions">
-              <span class="${statusClass}">${statusText}</span>
+              <span class="${statusClass}" data-status-for="${item.id}">${statusText}</span>
               ${removeBtn}
             </div>
           </li>
@@ -1065,6 +1096,14 @@
   }
 
   function loadImageFromFile(file) {
+    // Fast path: off-main-thread image decoding via createImageBitmap
+    if (typeof window.createImageBitmap === "function") {
+      return window.createImageBitmap(file).catch(() => loadImageElementFallback(file));
+    }
+    return loadImageElementFallback(file);
+  }
+
+  function loadImageElementFallback(file) {
     return new Promise((resolve, reject) => {
       const objUrl = URL.createObjectURL(file);
       const img = new Image();
@@ -1123,6 +1162,9 @@
     ctx.imageSmoothingEnabled = true;
     ctx.imageSmoothingQuality = "high";
     ctx.drawImage(img, 0, 0, targetW, targetH);
+    if (img && typeof img.close === "function") {
+      img.close();
+    }
 
     // Prefer WebP (smaller + sharper text than JPEG); fall back to JPEG automatically
     let blob = await canvasToBlob(canvas, "image/webp", preset.webpQuality);
@@ -1293,24 +1335,87 @@
       note: "",
       status: "processing",
       errorMsg: "",
+      progress: 0,
+      loadedBytes: 0,
+      speedText: "",
     }));
 
     uploadQueue.push(...newItems);
     renderUploadQueue();
 
-    for (const item of newItems) {
-      await optimizeQueueItem(item);
+    // Optimize up to 3 images in parallel for snappy queue prep
+    await runWithConcurrency(newItems, MAX_PARALLEL_OPTIMIZE, (item) => optimizeQueueItem(item));
+  }
+
+  async function runWithConcurrency(items, limit, worker) {
+    let idx = 0;
+    const runners = Array.from({ length: Math.min(limit, items.length) }, async () => {
+      while (idx < items.length) {
+        const current = items[idx++];
+        await worker(current);
+      }
+    });
+    await Promise.all(runners);
+  }
+
+  function updateItemProgressDom(item) {
+    const bar = uploadQueueList.querySelector(`[data-bar-for="${item.id}"]`);
+    const status = uploadQueueList.querySelector(`[data-status-for="${item.id}"]`);
+    const bytesEl = uploadQueueList.querySelector(`[data-bytes-for="${item.id}"]`);
+    const speedEl = uploadQueueList.querySelector(`[data-speed-for="${item.id}"]`);
+    const pct = Math.min(100, Math.max(0, item.progress || 0));
+    if (bar) bar.style.width = `${pct}%`;
+    if (status) status.textContent = `${pct}%`;
+    if (bytesEl && item.blob) {
+      bytesEl.textContent = `${formatBytes(item.loadedBytes || 0)} / ${formatBytes(item.blob.size)}`;
     }
+    if (speedEl) speedEl.textContent = item.speedText || "";
+  }
+
+  function updateBatchProgressDom(readyItems, doneCount, failedCount) {
+    if (!uploadBatchProgress) return;
+    const totalBytes = readyItems.reduce((sum, it) => sum + (it.blob ? it.blob.size : 0), 0);
+    const loadedBytes = readyItems.reduce((sum, it) => sum + (it.loadedBytes || 0), 0);
+    const pct = totalBytes > 0 ? Math.min(100, Math.round((loadedBytes / totalBytes) * 100)) : 0;
+    const completed = doneCount + failedCount;
+
+    uploadBatchProgress.hidden = false;
+    if (batchProgressFill) {
+      batchProgressFill.style.width = `${pct}%`;
+      batchProgressFill.classList.toggle("is-active", completed < readyItems.length);
+      batchProgressFill.classList.toggle("is-done", completed === readyItems.length && failedCount === 0);
+    }
+    if (batchProgressLabel) {
+      batchProgressLabel.textContent =
+        completed === readyItems.length
+          ? failedCount === 0
+            ? `Uploaded ${doneCount} ${doneCount === 1 ? "file" : "files"} ✓`
+            : `${doneCount} uploaded, ${failedCount} skipped`
+          : `Uploading ${completed + 1} of ${readyItems.length} (${Math.min(MAX_PARALLEL_UPLOADS, readyItems.length - completed)} parallel)…`;
+    }
+    if (batchProgressMeta) {
+      batchProgressMeta.textContent = `${pct}% · ${formatBytes(loadedBytes)} / ${formatBytes(totalBytes)}`;
+    }
+    submitUploadBtn.textContent =
+      completed === readyItems.length ? "Upload files" : `Uploading ${pct}%…`;
   }
 
   function putBinaryWithProgress(uploadUrl, blob, mimeType, onProgress) {
     return new Promise((resolve, reject) => {
       const xhr = new XMLHttpRequest();
+      const startTime = Date.now();
       xhr.open("PUT", uploadUrl, true);
       xhr.setRequestHeader("Content-Type", mimeType || "application/octet-stream");
       xhr.upload.onprogress = (ev) => {
         if (ev.lengthComputable && typeof onProgress === "function") {
-          onProgress(Math.min(99, Math.round((ev.loaded / ev.total) * 100)));
+          const pct = Math.min(99, Math.round((ev.loaded / ev.total) * 100));
+          const elapsedSec = Math.max(0.15, (Date.now() - startTime) / 1000);
+          const bytesPerSec = ev.loaded / elapsedSec;
+          const speedText =
+            bytesPerSec >= 1024 * 1024
+              ? `${(bytesPerSec / (1024 * 1024)).toFixed(1)} MB/s`
+              : `${Math.round(bytesPerSec / 1024)} KB/s`;
+          onProgress(pct, ev.loaded, speedText);
         }
       };
       xhr.onload = () => {
@@ -1330,78 +1435,100 @@
   }
 
   async function uploadSingleFileWithResumable(item, tag, onProgress) {
-    // Try direct 50 MB resumable upload first
-    const initResp = await fetch("/api/upload-init", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      credentials: "omit",
-      body: JSON.stringify({
-        fileName: item.fileName,
-        mimeType: item.mimeType,
-        fileSize: item.blob.size,
-        tag,
-      }),
-    });
-    const initData = await initResp.json().catch(() => null);
-
-    if (initResp.ok && initData && initData.ok && initData.uploadUrl) {
-      const driveMeta = await putBinaryWithProgress(
-        initData.uploadUrl,
-        item.blob,
-        initData.mimeType || item.mimeType,
-        onProgress
-      );
-      if (!driveMeta || !driveMeta.id) {
-        throw new Error("Google Drive did not return the uploaded file ID.");
-      }
-      const finishResp = await fetch("/api/upload-finish", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        credentials: "omit",
-        body: JSON.stringify({ fileId: driveMeta.id }),
-      });
-      const finishData = await finishResp.json().catch(() => null);
-      if (!finishResp.ok || !finishData || finishData.error || !finishData.ok) {
-        throw new Error(
-          (finishData && finishData.error) || "Upload finished but could not save metadata."
-        );
-      }
-      if (typeof onProgress === "function") onProgress(100);
-      return finishData.file || null;
-    }
-
-    // Fallback to legacy base64 upload ONLY when <= 6 MB and resumable isn't deployed in Apps Script yet
-    if (initResp.status === 501 || (initData && initData.fallbackLegacy)) {
-      if (item.blob.size > MAX_LEGACY_UPLOAD_BYTES) {
-        throw new Error(
-          "Files over 6 MB require updating Code.gs with upload_init/upload_finish for 50 MB direct uploads."
-        );
-      }
-      const dataBase64 = await blobToBase64(item.blob);
-      const response = await fetch(uploadEndpoint, {
+    // Try direct 50 MB resumable upload first (skip extra round-trip if already known unsupported)
+    if (!resumableUnsupported) {
+      const initResp = await fetch("/api/upload-init", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         credentials: "omit",
         body: JSON.stringify({
           fileName: item.fileName,
           mimeType: item.mimeType,
-          dataBase64,
+          fileSize: item.blob.size,
           tag,
         }),
       });
-      const result = await response.json().catch(() => null);
-      if (!response.ok || !result || result.error || !result.ok) {
+      const initData = await initResp.json().catch(() => null);
+
+      if (initResp.ok && initData && initData.ok && initData.uploadUrl) {
+        const driveMeta = await putBinaryWithProgress(
+          initData.uploadUrl,
+          item.blob,
+          initData.mimeType || item.mimeType,
+          onProgress
+        );
+        if (!driveMeta || !driveMeta.id) {
+          throw new Error("Google Drive did not return the uploaded file ID.");
+        }
+        if (typeof onProgress === "function") onProgress(99, item.blob.size, "Finalizing…");
+        const finishResp = await fetch("/api/upload-finish", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          credentials: "omit",
+          body: JSON.stringify({ fileId: driveMeta.id }),
+        });
+        const finishData = await finishResp.json().catch(() => null);
+        if (!finishResp.ok || !finishData || finishData.error || !finishData.ok) {
+          throw new Error(
+            (finishData && finishData.error) || "Upload finished but could not save metadata."
+          );
+        }
+        if (typeof onProgress === "function") onProgress(100, item.blob.size, "Done");
+        return finishData.file || null;
+      }
+
+      if (initResp.status === 501 || (initData && initData.fallbackLegacy)) {
+        resumableUnsupported = true;
+      } else {
         throw new Error(
-          result && result.error ? result.error : `Upload failed (HTTP ${response.status})`
+          (initData && initData.error) || `Could not start upload (HTTP ${initResp.status}).`
         );
       }
-      if (typeof onProgress === "function") onProgress(100);
-      return result.file || null;
     }
 
-    throw new Error(
-      (initData && initData.error) || `Could not start upload (HTTP ${initResp.status}).`
-    );
+    // Fallback to legacy base64 upload ONLY when <= 6 MB and resumable isn't deployed in Apps Script yet
+    if (item.blob.size > MAX_LEGACY_UPLOAD_BYTES) {
+      throw new Error(
+        "Files over 6 MB require updating Code.gs with upload_init/upload_finish for 50 MB direct uploads."
+      );
+    }
+    if (typeof onProgress === "function") onProgress(25, Math.round(item.blob.size * 0.25), "Preparing…");
+    const dataBase64 = await blobToBase64(item.blob);
+    const result = await new Promise((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      const startTime = Date.now();
+      xhr.open("POST", uploadEndpoint, true);
+      xhr.setRequestHeader("Content-Type", "application/json");
+      xhr.upload.onprogress = (ev) => {
+        if (ev.lengthComputable && typeof onProgress === "function") {
+          const pct = Math.min(95, Math.round((ev.loaded / ev.total) * 100));
+          const elapsedSec = Math.max(0.15, (Date.now() - startTime) / 1000);
+          const bytesPerSec = (item.blob.size * (ev.loaded / ev.total)) / elapsedSec;
+          const speedText =
+            bytesPerSec >= 1024 * 1024
+              ? `${(bytesPerSec / (1024 * 1024)).toFixed(1)} MB/s`
+              : `${Math.round(bytesPerSec / 1024)} KB/s`;
+          onProgress(pct, Math.round(item.blob.size * (ev.loaded / ev.total)), speedText);
+        }
+      };
+      xhr.onload = () => {
+        let json = null;
+        try {
+          json = JSON.parse(xhr.responseText || "null");
+        } catch {
+          json = null;
+        }
+        if (xhr.status >= 200 && xhr.status < 300 && json && !json.error && json.ok) {
+          resolve(json);
+        } else {
+          reject(new Error((json && json.error) || `Upload failed (HTTP ${xhr.status})`));
+        }
+      };
+      xhr.onerror = () => reject(new Error("Upload failed. Check your connection and try again."));
+      xhr.send(JSON.stringify({ fileName: item.fileName, mimeType: item.mimeType, dataBase64, tag }));
+    });
+    if (typeof onProgress === "function") onProgress(100, item.blob.size, "Done");
+    return result.file || null;
   }
 
   function blobToBase64(blob) {
@@ -1438,22 +1565,36 @@
     let uploadedCount = 0;
     let failedCount = 0;
 
-    for (let i = 0; i < readyItems.length; i++) {
-      const item = readyItems[i];
+    readyItems.forEach((it) => {
+      it.progress = 0;
+      it.loadedBytes = 0;
+      it.speedText = "Queued…";
+    });
+    updateBatchProgressDom(readyItems, uploadedCount, failedCount);
+
+    // Parallel upload pool (3 files at a time for ~3x faster batch uploads!)
+    await runWithConcurrency(readyItems, MAX_PARALLEL_UPLOADS, async (item) => {
       item.status = "uploading";
-      submitUploadBtn.textContent = `Uploading ${i + 1} of ${readyItems.length}…`;
+      item.speedText = "Connecting…";
       renderUploadQueue();
+      updateBatchProgressDom(readyItems, uploadedCount, failedCount);
 
       try {
         const uploadedFile = await uploadSingleFileWithResumable(
           item,
           tag,
-          (pct) => {
-            submitUploadBtn.textContent = `Uploading ${i + 1}/${readyItems.length} (${pct}%)…`;
+          (pct, loadedBytes, speedText) => {
+            item.progress = pct;
+            item.loadedBytes = loadedBytes;
+            item.speedText = speedText;
+            updateItemProgressDom(item);
+            updateBatchProgressDom(readyItems, uploadedCount, failedCount);
           }
         );
 
         item.status = "done";
+        item.progress = 100;
+        item.loadedBytes = item.blob.size;
         uploadedCount += 1;
         if (state.storageBytes !== null && item.blob) {
           state.storageBytes += item.blob.size;
@@ -1463,12 +1604,14 @@
         }
       } catch (err) {
         item.status = "error";
+        item.loadedBytes = item.blob ? item.blob.size : 0;
         item.errorMsg = err && err.message ? err.message : "Upload failed.";
         failedCount += 1;
       }
 
       renderUploadQueue();
-    }
+      updateBatchProgressDom(readyItems, uploadedCount, failedCount);
+    });
 
     isUploadingBatch = false;
     cancelUploadBtn.disabled = false;

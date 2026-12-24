@@ -375,6 +375,16 @@
 
       <div id="uploadError" class="upload-error" role="alert" hidden></div>
 
+      <div id="uploadBatchProgress" class="batch-progress" hidden aria-live="polite">
+        <div class="batch-progress-head">
+          <span id="batchProgressLabel" class="batch-progress-label">Preparing upload…</span>
+          <span id="batchProgressMeta" class="batch-progress-meta">0%</span>
+        </div>
+        <div class="progress-track">
+          <div id="batchProgressFill" class="progress-fill" style="width: 0%"></div>
+        </div>
+      </div>
+
       <div id="uploadQueueWrap" class="upload-queue-wrap" hidden>
         <div class="upload-queue-summary">
           <span id="uploadSummaryText"></span>

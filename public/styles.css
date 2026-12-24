@@ -1825,6 +1825,87 @@ mark {
   border-radius: var(--radius-sm);
 }
 
+/* ---------- Upload Progress Bars ---------- */
+.batch-progress {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  background-color: var(--surface-subtle);
+  border: 1px solid var(--gold-border);
+}
+
+.batch-progress-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 0.86rem;
+}
+
+.batch-progress-label {
+  font-weight: 700;
+  color: var(--text);
+}
+
+.batch-progress-meta {
+  font-weight: 600;
+  color: var(--gold-text);
+  white-space: nowrap;
+}
+
+.progress-track {
+  width: 100%;
+  height: 7px;
+  border-radius: 999px;
+  background-color: var(--pill-bg);
+  overflow: hidden;
+}
+
+.progress-fill {
+  height: 100%;
+  width: 0%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, var(--gold) 0%, #f5d76e 50%, var(--gold) 100%);
+  background-size: 200% 100%;
+  transition: width 0.16s ease-out;
+}
+
+.progress-fill.is-active {
+  animation: uploadShimmer 1.4s linear infinite;
+}
+
+.progress-fill.is-done {
+  background: var(--success-text);
+  animation: none;
+}
+
+.item-progress-wrap {
+  margin-top: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.item-progress-wrap .progress-track {
+  height: 5px;
+}
+
+.item-progress-meta {
+  font-size: 0.74rem;
+  font-weight: 600;
+  color: var(--gold-text);
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+@keyframes uploadShimmer {
+  0% { background-position: 200% 0; }
+  100% { background-position: -200% 0; }
+}
+
 .upload-queue-wrap {
   display: flex;
   flex-direction: column;
