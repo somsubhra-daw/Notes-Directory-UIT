@@ -68,9 +68,9 @@
   </header>
 
   <!-- Mobile Tab Switcher -->
-  <nav class="mobile-tabs" aria-label="Switch between PDF and Tutor">
+  <nav class="mobile-tabs" aria-label="Switch between PDF and Study Panel">
     <button type="button" class="mobile-tab-btn is-active" data-tab="pdf" aria-pressed="true">PDF</button>
-    <button type="button" class="mobile-tab-btn" data-tab="tutor" aria-pressed="false">AI Tutor</button>
+    <button type="button" class="mobile-tab-btn" data-tab="tutor" aria-pressed="false">Tutor &amp; Videos</button>
   </nav>
 
   <!-- Split-Screen Workspace -->
@@ -124,88 +124,190 @@
     <!-- Resizable Splitter (Desktop only) -->
     <div id="paneResizer" class="pane-resizer" role="separator" aria-orientation="vertical" aria-label="Resize PDF and Tutor panels" tabindex="0"></div>
 
-    <!-- Right Pane: AI Tutor -->
-    <section id="aiPane" class="tutor-pane ai-pane" aria-label="AI Tutor Panel">
-      <div class="tutor-status-bar">
-        <span id="tutorPageBadge" class="tutor-page-badge">Page 1</span>
-        <span id="textExtractStatus" class="text-extract-status">Waiting for PDF…</span>
-        <button type="button" id="clearChatBtn" class="text-link-btn" hidden>Clear chat</button>
-      </div>
-
-      <!-- Quick Action Mode Buttons -->
-      <div class="quick-actions" role="group" aria-label="Quick tutor actions">
-        <button type="button" class="mode-btn mode-primary" data-mode="teach_page" disabled>
+    <!-- Right Pane: AI Tutor & Related Videos -->
+    <section id="aiPane" class="tutor-pane ai-pane" aria-label="AI Tutor and Videos Panel">
+      <!-- Panel Tab Toggle -->
+      <div class="panel-tabs" role="tablist" aria-label="Study tools">
+        <button type="button" class="panel-tab-btn is-active" data-panel="ai" role="tab" aria-selected="true" aria-controls="aiTabPanel">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"></path>
-            <path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"></path>
+            <path d="M12 2l2.4 7.4H22l-6 4.4 2.3 7.2L12 16.6 5.7 21l2.3-7.2-6-4.4h7.6z"></path>
           </svg>
-          <span>Teach This Page</span>
+          <span>AI Tutor</span>
         </button>
-        <button type="button" class="mode-btn" data-mode="explain_simpler" disabled>
+        <button type="button" class="panel-tab-btn" data-panel="videos" role="tab" aria-selected="false" aria-controls="videosTabPanel">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <circle cx="12" cy="12" r="10"></circle>
-            <path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"></path>
-            <line x1="12" y1="17" x2="12.01" y2="17"></line>
+            <polygon points="23 7 16 12 23 17 23 7"></polygon>
+            <rect x="1" y="5" width="15" height="14" rx="2" ry="2"></rect>
           </svg>
-          <span>Explain Simpler</span>
-        </button>
-        <button type="button" class="mode-btn" data-mode="step_by_step" disabled>
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <line x1="8" y1="6" x2="21" y2="6"></line>
-            <line x1="8" y1="12" x2="21" y2="12"></line>
-            <line x1="8" y1="18" x2="21" y2="18"></line>
-            <line x1="3" y1="6" x2="3.01" y2="6"></line>
-            <line x1="3" y1="12" x2="3.01" y2="12"></line>
-            <line x1="3" y1="18" x2="3.01" y2="18"></line>
-          </svg>
-          <span>Step-by-Step</span>
-        </button>
-        <button type="button" class="mode-btn" data-mode="quiz_me" disabled>
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <path d="M9 11l3 3L22 4"></path>
-            <path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"></path>
-          </svg>
-          <span>Quiz Me</span>
+          <span>Videos</span>
         </button>
       </div>
 
-      <!-- Scanned Page Notice -->
-      <div id="scannedBanner" class="scanned-banner" hidden>
-        Scanned/handwritten page detected — a crisp snapshot of this page will be sent to Gemini so it can read diagrams &amp; handwriting.
+      <!-- AI Tutor Tab Panel -->
+      <div id="aiTabPanel" class="panel-view" role="tabpanel">
+        <div class="tutor-status-bar">
+          <span id="tutorPageBadge" class="tutor-page-badge">Page 1</span>
+          <span id="textExtractStatus" class="text-extract-status">Waiting for PDF…</span>
+          <button type="button" id="clearChatBtn" class="text-link-btn" hidden>Clear chat</button>
+        </div>
+
+        <!-- Quick Action Mode Buttons -->
+        <div class="quick-actions" role="group" aria-label="Quick tutor actions">
+          <button type="button" class="mode-btn mode-primary" data-mode="teach_page" disabled>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"></path>
+              <path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"></path>
+            </svg>
+            <span>Teach This Page</span>
+          </button>
+          <button type="button" class="mode-btn" data-mode="explain_simpler" disabled>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="12" cy="12" r="10"></circle>
+              <path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"></path>
+              <line x1="12" y1="17" x2="12.01" y2="17"></line>
+            </svg>
+            <span>Explain Simpler</span>
+          </button>
+          <button type="button" class="mode-btn" data-mode="step_by_step" disabled>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <line x1="8" y1="6" x2="21" y2="6"></line>
+              <line x1="8" y1="12" x2="21" y2="12"></line>
+              <line x1="8" y1="18" x2="21" y2="18"></line>
+              <line x1="3" y1="6" x2="3.01" y2="6"></line>
+              <line x1="3" y1="12" x2="3.01" y2="12"></line>
+              <line x1="3" y1="18" x2="3.01" y2="18"></line>
+            </svg>
+            <span>Step-by-Step</span>
+          </button>
+          <button type="button" class="mode-btn" data-mode="quiz_me" disabled>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M9 11l3 3L22 4"></path>
+              <path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"></path>
+            </svg>
+            <span>Quiz Me</span>
+          </button>
+        </div>
+
+        <!-- Scanned Page Notice -->
+        <div id="scannedBanner" class="scanned-banner" hidden>
+          Scanned/handwritten page detected — a crisp snapshot of this page will be sent to Gemini so it can read diagrams &amp; handwriting.
+        </div>
+
+        <!-- Chat Feed -->
+        <div id="chatFeed" class="chat-feed" aria-live="polite">
+          <div class="chat-welcome">
+            <p class="chat-welcome-title">Ready to study this page?</p>
+            <p class="chat-welcome-text">Click <strong>Teach This Page</strong> for a structured breakdown, or pick any quick mode above. Flip pages anytime using <code>←</code> / <code>→</code>.</p>
+          </div>
+        </div>
+
+        <!-- Follow-up Chat Input -->
+        <form id="chatForm" class="chat-form">
+          <div class="chat-input-wrap">
+            <textarea
+              id="chatInput"
+              class="chat-input"
+              rows="1"
+              maxlength="200"
+              placeholder="Ask a doubt about Page 1..."
+              disabled
+            ></textarea>
+            <span id="chatCharCount" class="chat-char-count" aria-live="polite">0/200</span>
+          </div>
+          <button type="submit" id="sendChatBtn" class="send-btn" disabled aria-label="Send question">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <line x1="22" y1="2" x2="11" y2="13"></line>
+              <polygon points="22 2 15 22 11 13 2 9 22 2"></polygon>
+            </svg>
+          </button>
+        </form>
+        <p id="chatValidationHint" class="cooldown-hint is-validation" hidden></p>
+        <p id="cooldownHint" class="cooldown-hint" hidden></p>
       </div>
 
-      <!-- Chat Feed -->
-      <div id="chatFeed" class="chat-feed" aria-live="polite">
-        <div class="chat-welcome">
-          <p class="chat-welcome-title">Ready to study this page?</p>
-          <p class="chat-welcome-text">Click <strong>Teach This Page</strong> for a structured breakdown, or pick any quick mode above. Flip pages anytime using <code>←</code> / <code>→</code>.</p>
+      <!-- Related YouTube Videos Tab Panel -->
+      <div id="videosTabPanel" class="panel-view videos-panel" role="tabpanel" hidden>
+        <form id="videoSearchForm" class="video-search-box">
+          <div class="video-search-input-wrap">
+            <svg class="video-search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="11" cy="11" r="8"></circle>
+              <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+            </svg>
+            <input
+              type="search"
+              id="videoSearchInput"
+              class="video-search-input"
+              maxlength="100"
+              placeholder="Topic to search on YouTube..."
+              aria-label="Search related YouTube lectures"
+            />
+          </div>
+          <div class="video-search-actions">
+            <button type="submit" id="videoSearchBtn" class="mode-btn mode-primary">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <circle cx="11" cy="11" r="8"></circle>
+                <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+              </svg>
+              <span>Search Videos</span>
+            </button>
+            <button type="button" id="videoPageBtn" class="mode-btn">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
+                <polyline points="14 2 14 8 20 8"></polyline>
+                <line x1="8" y1="13" x2="16" y2="13"></line>
+                <line x1="8" y1="17" x2="13" y2="17"></line>
+              </svg>
+              <span>Find for this page</span>
+            </button>
+          </div>
+        </form>
+
+        <div id="videoStatusBar" class="video-status-bar" hidden>
+          <span id="videoStatusText" class="video-status-text"></span>
+          <span id="videoCachedBadge" class="msg-pill" hidden>Cached</span>
+        </div>
+
+        <div id="videosList" class="videos-list" aria-live="polite">
+          <div class="chat-welcome">
+            <p class="chat-welcome-title">Related YouTube Lectures</p>
+            <p class="chat-welcome-text">Videos load automatically when you open this tab to save free-tier API quota.</p>
+          </div>
         </div>
       </div>
-
-      <!-- Follow-up Chat Input -->
-      <form id="chatForm" class="chat-form">
-        <div class="chat-input-wrap">
-          <textarea
-            id="chatInput"
-            class="chat-input"
-            rows="1"
-            maxlength="200"
-            placeholder="Ask a doubt about Page 1..."
-            disabled
-          ></textarea>
-          <span id="chatCharCount" class="chat-char-count" aria-live="polite">0/200</span>
-        </div>
-        <button type="submit" id="sendChatBtn" class="send-btn" disabled aria-label="Send question">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <line x1="22" y1="2" x2="11" y2="13"></line>
-            <polygon points="22 2 15 22 11 13 2 9 22 2"></polygon>
-          </svg>
-        </button>
-      </form>
-      <p id="chatValidationHint" class="cooldown-hint is-validation" hidden></p>
-      <p id="cooldownHint" class="cooldown-hint" hidden></p>
     </section>
   </main>
+
+  <!-- Embedded YouTube Video Player Modal -->
+  <div id="videoModal" class="video-modal" role="dialog" aria-modal="true" aria-labelledby="videoModalTitle" hidden>
+    <div id="videoModalBackdrop" class="video-modal-backdrop"></div>
+    <div class="video-modal-card">
+      <div class="video-modal-header">
+        <div class="video-modal-heading">
+          <h2 id="videoModalTitle" class="video-modal-title">Video Lecture</h2>
+          <span id="videoModalChannel" class="video-modal-channel"></span>
+        </div>
+        <div class="video-modal-actions">
+          <a id="videoModalExternal" class="text-link-btn" href="#" target="_blank" rel="noopener noreferrer nofollow">YouTube ↗</a>
+          <button type="button" id="videoModalClose" class="icon-btn" aria-label="Close video player" title="Close">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <line x1="18" y1="6" x2="6" y2="18"></line>
+              <line x1="6" y1="6" x2="18" y2="18"></line>
+            </svg>
+          </button>
+        </div>
+      </div>
+      <div class="video-player-frame">
+        <iframe
+          id="videoModalIframe"
+          src=""
+          title="YouTube lecture player"
+          allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
+          allowfullscreen
+          referrerpolicy="strict-origin-when-cross-origin"
+        ></iframe>
+      </div>
+    </div>
+  </div>
 
   <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
 

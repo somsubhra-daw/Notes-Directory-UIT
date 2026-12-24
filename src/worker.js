@@ -2,8 +2,9 @@
  * Cloudflare Worker: Serves static frontend assets (from ./public),
  * proxies GET /api/directory?dept=CSE, handles POST /api/upload,
  * and powers "Teach this PDF" via:
- *   - GET  /api/pdf?id=<FILE_ID>  (CORS-safe Google Drive PDF edge proxy)
- *   - POST /api/teach             (Gemini Flash-Lite AI Tutor + optional KV cache)
+ *   - GET  /api/pdf?id=<FILE_ID>          (CORS-safe Google Drive PDF edge proxy)
+ *   - POST /api/teach                     (Gemini Flash-Lite AI Tutor + optional KV cache)
+ *   - GET  /api/videos?id=<FILE_ID>&q=... (YouTube Data API v3 lecture finder + 14d KV cache)
  *
  * Configure encrypted Secrets in Cloudflare Worker Settings -> Variables and Secrets:
  *   Required (existing):
@@ -12,9 +13,10 @@
  *   Required for "Teach this PDF":
  *     - GEMINI_API_KEY       : Google AI Studio free-tier Gemini API key
  *   Optional:
+ *     - YOUTUBE_API_KEY      : YouTube Data API v3 key (graceful fallback link if unset)
  *     - GEMINI_MODEL         : Defaults to "gemini-3.5-flash-lite"
  *     - ALLOWED_ORIGIN       : Extra allowed origin for CORS (same-origin & localhost always allowed)
- *     - TUTOR_CACHE (KV)     : Optional KV namespace binding to cache "teach_page" lessons (30d TTL)
+ *     - TUTOR_CACHE (KV)     : Optional KV namespace binding to cache tutor lessons (30d) & videos (14d)
  */
 
 const DEPT_REGEX = /^[A-Za-z0-9 _-]{1,32}$/;
@@ -41,6 +43,9 @@ const FOLLOWUP_TTL_5M = 300;
 const FOLLOWUP_LIMIT_DAY = 15;
 const FOLLOWUP_TTL_DAY = 86400;
 const KV_CACHE_TTL_SECONDS = 2592000; // 30 days
+const YT_CACHE_TTL_SECONDS = 1209600; // 14 days
+const MAX_VIDEO_QUERY_CHARS = 100;
+const YOUTUBE_VIDEO_ID_REGEX = /^[A-Za-z0-9_-]{11}$/;
 const DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite";
 const PRESET_TEACH_MODES = new Set([
   "teach_page",
@@ -118,6 +123,10 @@ export default {
 
     if (url.pathname === "/api/teach" || url.pathname === "/teach") {
       return handleTeachRequest(request, env, ctx, url);
+    }
+
+    if (url.pathname === "/api/videos" || url.pathname === "/videos") {
+      return handleVideosRequest(request, env, ctx, url);
     }
 
     if (url.pathname.startsWith("/api/")) {
@@ -706,15 +715,249 @@ async function readTutorCache(env, key) {
   }
 }
 
-async function writeTutorCache(env, key, value) {
+async function writeTutorCache(env, key, value, ttlSeconds = KV_CACHE_TTL_SECONDS) {
   try {
     if (!env.TUTOR_CACHE || typeof env.TUTOR_CACHE.put !== "function") return;
     await env.TUTOR_CACHE.put(key, JSON.stringify(value), {
-      expirationTtl: KV_CACHE_TTL_SECONDS,
+      expirationTtl: ttlSeconds,
     });
   } catch {
     // Gracefully ignore KV errors
   }
+}
+
+/* ==========================================================================
+   GET /api/videos?id=<FILE_ID>&q=<SEARCH_QUERY> — YouTube Data API v3 + KV cache
+   ========================================================================== */
+
+async function handleVideosRequest(request, env, ctx, reqUrl) {
+  const cors = corsHeadersFor(request, env, reqUrl, "GET, OPTIONS");
+
+  if (request.method === "OPTIONS") {
+    return new Response(null, { status: 204, headers: cors });
+  }
+
+  if (request.method !== "GET") {
+    return jsonError("Method not allowed", 405, { Allow: "GET, OPTIONS", ...cors });
+  }
+
+  const origin = request.headers.get("Origin");
+  if (origin && !cors["Access-Control-Allow-Origin"]) {
+    return jsonError("Forbidden origin", 403);
+  }
+
+  const fileId = (reqUrl.searchParams.get("id") || "").trim();
+  if (!FILE_ID_REGEX.test(fileId)) {
+    return jsonError("Invalid or missing Google Drive file ID.", 400, cors);
+  }
+
+  const rawQuery = reqUrl.searchParams.get("q") || "";
+  const query = sanitizeVideoQuery(rawQuery);
+  if (!query) {
+    return jsonError("Please enter a search topic (1–100 characters).", 400, cors);
+  }
+
+  const fallbackUrl =
+    "https://www.youtube.com/results?search_query=" +
+    encodeURIComponent(`${query} lecture tutorial`);
+
+  const normalizedQuery = query
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "_")
+    .replace(/^_+|_+$/g, "")
+    .slice(0, 60);
+  const kvKey = normalizedQuery ? `yt_${fileId}_${normalizedQuery}` : `yt_${fileId}`;
+
+  // 1. Check Cloudflare KV cache first (0 YouTube API calls, 14-day TTL)
+  const cached = await readTutorCache(env, kvKey);
+  if (cached && Array.isArray(cached.videos)) {
+    return jsonOk(
+      {
+        videos: cached.videos,
+        cached: true,
+        fallbackUrl,
+      },
+      cors
+    );
+  }
+
+  // 2. Graceful fallback if API key is not configured yet
+  const youtubeApiKey = String(env.YOUTUBE_API_KEY || "").trim();
+  if (!youtubeApiKey) {
+    return jsonOk(
+      {
+        videos: [],
+        quotaExceeded: true,
+        fallbackUrl,
+      },
+      cors
+    );
+  }
+
+  // 3. Call YouTube Data API v3 search.list
+  const ytUrl = new URL("https://www.googleapis.com/youtube/v3/search");
+  ytUrl.searchParams.set("part", "snippet");
+  ytUrl.searchParams.set("type", "video");
+  ytUrl.searchParams.set("maxResults", "6");
+  ytUrl.searchParams.set("relevanceLanguage", "en");
+  ytUrl.searchParams.set("videoEmbeddable", "true");
+  ytUrl.searchParams.set("safeSearch", "strict");
+  ytUrl.searchParams.set("q", `${query} lecture tutorial`);
+  ytUrl.searchParams.set("key", youtubeApiKey);
+
+  let ytResp;
+  try {
+    ytResp = await fetch(ytUrl.toString(), {
+      method: "GET",
+      headers: { Accept: "application/json" },
+    });
+  } catch {
+    return jsonOk(
+      {
+        videos: [],
+        quotaExceeded: false,
+        fallbackUrl,
+        error: "Could not reach YouTube right now.",
+      },
+      cors
+    );
+  }
+
+  if (ytResp.status === 403 || ytResp.status === 429) {
+    return jsonOk(
+      {
+        videos: [],
+        quotaExceeded: true,
+        fallbackUrl,
+      },
+      cors
+    );
+  }
+
+  if (!ytResp.ok) {
+    return jsonOk(
+      {
+        videos: [],
+        quotaExceeded: false,
+        fallbackUrl,
+        error: `YouTube search failed (HTTP ${ytResp.status}).`,
+      },
+      cors
+    );
+  }
+
+  let ytData;
+  try {
+    ytData = await ytResp.json();
+  } catch {
+    return jsonOk(
+      {
+        videos: [],
+        quotaExceeded: false,
+        fallbackUrl,
+      },
+      cors
+    );
+  }
+
+  const videos = sanitizeYouTubeVideos(ytData && ytData.items);
+
+  // 4. Cache results in KV for 14 days (even empty lists save quota for dead queries)
+  const payloadToCache = { videos, createdAt: new Date().toISOString() };
+  if (ctx && typeof ctx.waitUntil === "function") {
+    ctx.waitUntil(writeTutorCache(env, kvKey, payloadToCache, YT_CACHE_TTL_SECONDS));
+  } else {
+    await writeTutorCache(env, kvKey, payloadToCache, YT_CACHE_TTL_SECONDS);
+  }
+
+  return jsonOk(
+    {
+      videos,
+      cached: false,
+      fallbackUrl,
+    },
+    cors
+  );
+}
+
+function sanitizeVideoQuery(raw) {
+  return String(raw || "")
+    .replace(/[\x00-\x1f\x7f]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, MAX_VIDEO_QUERY_CHARS);
+}
+
+function decodeHtmlEntities(str) {
+  return String(str || "")
+    .replace(/&#x([0-9a-fA-F]+);/g, (_, hex) => {
+      const code = parseInt(hex, 16);
+      return Number.isFinite(code) && code > 0 && code <= 0x10ffff
+        ? String.fromCodePoint(code)
+        : "";
+    })
+    .replace(/&#(\d+);/g, (_, dec) => {
+      const code = parseInt(dec, 10);
+      return Number.isFinite(code) && code > 0 && code <= 0x10ffff
+        ? String.fromCodePoint(code)
+        : "";
+    })
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'")
+    .replace(/&#39;/g, "'")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&amp;/g, "&");
+}
+
+function sanitizeYouTubeThumbnail(snippet, videoId) {
+  const thumbs = snippet && snippet.thumbnails;
+  const candidate =
+    (thumbs && thumbs.medium && thumbs.medium.url) ||
+    (thumbs && thumbs.high && thumbs.high.url) ||
+    (thumbs && thumbs.default && thumbs.default.url) ||
+    "";
+  try {
+    const parsed = new URL(candidate);
+    if (
+      parsed.protocol === "https:" &&
+      (parsed.hostname === "i.ytimg.com" || parsed.hostname.endsWith(".ytimg.com"))
+    ) {
+      return parsed.toString();
+    }
+  } catch {
+    // Fallback below
+  }
+  return `https://i.ytimg.com/vi/${encodeURIComponent(videoId)}/mqdefault.jpg`;
+}
+
+function sanitizeYouTubeVideos(rawItems) {
+  if (!Array.isArray(rawItems)) return [];
+  const out = [];
+  const seen = new Set();
+
+  for (const item of rawItems) {
+    const videoId = cleanText(item && item.id && item.id.videoId, 20);
+    if (!YOUTUBE_VIDEO_ID_REGEX.test(videoId) || seen.has(videoId)) continue;
+    seen.add(videoId);
+
+    const snippet = (item && item.snippet) || {};
+    const title = decodeHtmlEntities(cleanText(snippet.title, 200)) || "YouTube Lecture";
+    const channelTitle = decodeHtmlEntities(cleanText(snippet.channelTitle, 120)) || "YouTube";
+    const thumbnail = sanitizeYouTubeThumbnail(snippet, videoId);
+
+    out.push({
+      videoId,
+      title,
+      channelTitle,
+      thumbnail,
+      url: `https://www.youtube.com/watch?v=${videoId}`,
+    });
+
+    if (out.length >= 6) break;
+  }
+
+  return out;
 }
 
 function jsonOk(obj, extraHeaders = {}) {

@@ -55,6 +55,30 @@
   const cooldownHint = document.getElementById("cooldownHint");
   const toastEl = document.getElementById("toast");
 
+  // Right-pane tabs (AI Tutor | Videos) & YouTube Video Finder
+  const panelTabBtns = Array.from(document.querySelectorAll(".panel-tab-btn"));
+  const aiTabPanel = document.getElementById("aiTabPanel");
+  const videosTabPanel = document.getElementById("videosTabPanel");
+  const videoSearchForm = document.getElementById("videoSearchForm");
+  const videoSearchInput = document.getElementById("videoSearchInput");
+  const videoSearchBtn = document.getElementById("videoSearchBtn");
+  const videoPageBtn = document.getElementById("videoPageBtn");
+  const videoStatusBar = document.getElementById("videoStatusBar");
+  const videoStatusText = document.getElementById("videoStatusText");
+  const videoCachedBadge = document.getElementById("videoCachedBadge");
+  const videosList = document.getElementById("videosList");
+
+  const videoModal = document.getElementById("videoModal");
+  const videoModalBackdrop = document.getElementById("videoModalBackdrop");
+  const videoModalTitle = document.getElementById("videoModalTitle");
+  const videoModalChannel = document.getElementById("videoModalChannel");
+  const videoModalExternal = document.getElementById("videoModalExternal");
+  const videoModalClose = document.getElementById("videoModalClose");
+  const videoModalIframe = document.getElementById("videoModalIframe");
+
+  const YOUTUBE_VIDEO_ID_REGEX = /^[A-Za-z0-9_-]{11}$/;
+  const MAX_VIDEO_QUERY_CHARS = 100;
+
   const params = new URLSearchParams(window.location.search);
   const fileId = (params.get("id") || "").trim();
   const titleParam = (params.get("title") || "Lecture Notes").trim();
@@ -76,6 +100,10 @@
     isGenerating: false,
     cooldownUntil: 0,
     cooldownTimer: null,
+    activePanel: "ai", // "ai" | "videos"
+    videosLoadedOnce: false,
+    isLoadingVideos: false,
+    videoCache: new Map(), // normalizedQuery -> { videos, cached, quotaExceeded, fallbackUrl, error, query }
   };
 
   let toastTimer = null;
@@ -802,7 +830,403 @@
     }
   });
 
+  /* ---------- Right-Pane Tabs (AI Tutor | Videos) ---------- */
+  function cleanNoteTitleForSearch(rawTitle) {
+    return String(rawTitle || "")
+      .replace(/\.(pdf|png|jpe?g|webp|gif|bmp|docx?|pptx?|xlsx?|txt|md|rtf)$/i, "")
+      .replace(/[_]+/g, " ")
+      .replace(/\s+/g, " ")
+      .trim()
+      .slice(0, MAX_VIDEO_QUERY_CHARS);
+  }
+
+  function extractPageTopic(pageText) {
+    const cleaned = String(pageText || "")
+      .replace(/\r/g, "")
+      .replace(/[•·●▪◦■□]+/g, " ")
+      .trim();
+    if (cleaned.length < SCANNED_TEXT_THRESHOLD) {
+      return "";
+    }
+    const lines = cleaned
+      .split("\n")
+      .map((l) => l.replace(/\s+/g, " ").trim())
+      .filter((l) => l.length >= 4 && !/^\d+$/.test(l) && !/^page\s+\d+/i.test(l));
+
+    if (lines.length === 0) return "";
+    // Prefer a short, informative heading line; otherwise take the leading phrase
+    const candidate = lines.find((l) => l.length >= 8 && l.length <= 75) || lines[0];
+    return candidate
+      .replace(/^[\d.\-–—:)\]]+\s*/, "")
+      .replace(/[^\w\s\-+&()/.,]/g, " ")
+      .replace(/\s+/g, " ")
+      .trim()
+      .slice(0, 75);
+  }
+
+  function normalizeVideoQueryKey(query) {
+    return String(query || "")
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "_")
+      .replace(/^_+|_+$/g, "")
+      .slice(0, 60);
+  }
+
+  function switchStudyPanel(panel) {
+    const target = panel === "videos" ? "videos" : "ai";
+    state.activePanel = target;
+
+    panelTabBtns.forEach((btn) => {
+      const active = btn.dataset.panel === target;
+      btn.classList.toggle("is-active", active);
+      btn.setAttribute("aria-selected", String(active));
+    });
+
+    if (aiTabPanel) aiTabPanel.hidden = target !== "ai";
+    if (videosTabPanel) videosTabPanel.hidden = target !== "videos";
+
+    // Strict lazy-loading: only fetch YouTube videos the first time the tab is opened
+    if (target === "videos" && !state.videosLoadedOnce) {
+      state.videosLoadedOnce = true;
+      const initialQuery =
+        (videoSearchInput && videoSearchInput.value.trim()) ||
+        cleanNoteTitleForSearch(titleParam);
+      if (initialQuery) {
+        if (videoSearchInput && !videoSearchInput.value.trim()) {
+          videoSearchInput.value = initialQuery;
+        }
+        loadVideos(initialQuery);
+      } else {
+        renderVideoFallback(
+          "Enter a topic above",
+          "Type a subject or concept to find relevant YouTube lectures.",
+          "https://www.youtube.com/results?search_query=engineering+lecture+tutorial"
+        );
+      }
+    }
+  }
+
+  panelTabBtns.forEach((btn) => {
+    btn.addEventListener("click", () => {
+      switchStudyPanel(btn.dataset.panel);
+    });
+  });
+
+  function setVideoButtonsDisabled(disabled) {
+    if (videoSearchBtn) videoSearchBtn.disabled = disabled;
+    if (videoPageBtn) videoPageBtn.disabled = disabled;
+  }
+
+  function renderVideoFallback(title, message, fallbackUrl) {
+    if (!videosList) return;
+    videosList.innerHTML = "";
+
+    const box = document.createElement("div");
+    box.className = "video-fallback-box";
+
+    const h = document.createElement("p");
+    h.className = "video-fallback-title";
+    h.textContent = title;
+
+    const p = document.createElement("p");
+    p.className = "video-fallback-text";
+    p.textContent = message;
+
+    box.appendChild(h);
+    box.appendChild(p);
+
+    if (fallbackUrl && /^https:\/\/www\.youtube\.com\//.test(fallbackUrl)) {
+      const link = document.createElement("a");
+      link.className = "video-action-btn is-watch";
+      link.href = fallbackUrl;
+      link.target = "_blank";
+      link.rel = "noopener noreferrer nofollow";
+      link.textContent = "Search on YouTube ↗";
+      box.appendChild(link);
+    }
+
+    videosList.appendChild(box);
+  }
+
+  function sanitizeExternalYouTubeUrl(rawUrl, videoId) {
+    if (typeof rawUrl === "string") {
+      try {
+        const parsed = new URL(rawUrl);
+        if (
+          parsed.protocol === "https:" &&
+          (parsed.hostname === "www.youtube.com" || parsed.hostname === "youtube.com")
+        ) {
+          return parsed.toString();
+        }
+      } catch {
+        // Fallback below
+      }
+    }
+    return `https://www.youtube.com/watch?v=${encodeURIComponent(videoId)}`;
+  }
+
+  function sanitizeThumbUrl(rawUrl, videoId) {
+    if (typeof rawUrl === "string") {
+      try {
+        const parsed = new URL(rawUrl);
+        if (
+          parsed.protocol === "https:" &&
+          (parsed.hostname === "i.ytimg.com" || parsed.hostname.endsWith(".ytimg.com"))
+        ) {
+          return parsed.toString();
+        }
+      } catch {
+        // Fallback below
+      }
+    }
+    return `https://i.ytimg.com/vi/${encodeURIComponent(videoId)}/mqdefault.jpg`;
+  }
+
+  function renderVideosResult(data) {
+    if (!videosList || !videoStatusBar || !videoStatusText || !videoCachedBadge) return;
+
+    const query = data.query || "";
+    const videos = Array.isArray(data.videos) ? data.videos : [];
+    const fallbackUrl =
+      data.fallbackUrl ||
+      `https://www.youtube.com/results?search_query=${encodeURIComponent(`${query} lecture tutorial`)}`;
+
+    videoStatusBar.hidden = false;
+    videoCachedBadge.hidden = !data.cached;
+
+    if (data.quotaExceeded) {
+      videoStatusText.textContent = `Showing direct search for "${query}"`;
+      renderVideoFallback(
+        "YouTube API limit reached",
+        "Today's embedded search quota is used up (or API key is not configured yet). Open the search directly on YouTube.",
+        fallbackUrl
+      );
+      return;
+    }
+
+    if (videos.length === 0) {
+      videoStatusText.textContent = `No matches for "${query}"`;
+      renderVideoFallback(
+        "No matching lectures found",
+        data.error || "Try a shorter topic keyword or search directly on YouTube.",
+        fallbackUrl
+      );
+      return;
+    }
+
+    videoStatusText.textContent = `${videos.length} lectures for "${query}"`;
+    videosList.innerHTML = "";
+
+    videos.forEach((rawVideo) => {
+      const videoId = String(rawVideo.videoId || "").trim();
+      if (!YOUTUBE_VIDEO_ID_REGEX.test(videoId)) return;
+
+      const title = String(rawVideo.title || "YouTube Lecture");
+      const channelTitle = String(rawVideo.channelTitle || "YouTube");
+      const thumbnail = sanitizeThumbUrl(rawVideo.thumbnail, videoId);
+      const watchUrl = sanitizeExternalYouTubeUrl(rawVideo.url, videoId);
+
+      const card = document.createElement("article");
+      card.className = "video-card";
+
+      const thumbBtn = document.createElement("button");
+      thumbBtn.type = "button";
+      thumbBtn.className = "video-thumb-btn";
+      thumbBtn.setAttribute("aria-label", `Watch ${title}`);
+      thumbBtn.addEventListener("click", () =>
+        openVideoModal({ videoId, title, channelTitle, url: watchUrl })
+      );
+
+      const img = document.createElement("img");
+      img.className = "video-thumb-img";
+      img.src = thumbnail;
+      img.alt = "";
+      img.loading = "lazy";
+      img.decoding = "async";
+
+      const overlay = document.createElement("span");
+      overlay.className = "video-play-overlay";
+      overlay.setAttribute("aria-hidden", "true");
+      overlay.innerHTML = `<span class="video-play-circle"><svg viewBox="0 0 24 24" fill="currentColor"><polygon points="6 4 20 12 6 20 6 4"></polygon></svg></span>`;
+
+      thumbBtn.appendChild(img);
+      thumbBtn.appendChild(overlay);
+
+      const body = document.createElement("div");
+      body.className = "video-card-body";
+
+      const textWrap = document.createElement("div");
+      const h = document.createElement("h3");
+      h.className = "video-card-title";
+      h.textContent = title;
+      const ch = document.createElement("p");
+      ch.className = "video-card-channel";
+      ch.textContent = channelTitle;
+      textWrap.appendChild(h);
+      textWrap.appendChild(ch);
+
+      const actions = document.createElement("div");
+      actions.className = "video-card-actions";
+
+      const watchBtn = document.createElement("button");
+      watchBtn.type = "button";
+      watchBtn.className = "video-action-btn is-watch";
+      watchBtn.textContent = "Watch Here";
+      watchBtn.addEventListener("click", () =>
+        openVideoModal({ videoId, title, channelTitle, url: watchUrl })
+      );
+
+      const openLink = document.createElement("a");
+      openLink.className = "video-action-btn is-open";
+      openLink.href = watchUrl;
+      openLink.target = "_blank";
+      openLink.rel = "noopener noreferrer nofollow";
+      openLink.textContent = "Open on YouTube ↗";
+
+      actions.appendChild(watchBtn);
+      actions.appendChild(openLink);
+
+      body.appendChild(textWrap);
+      body.appendChild(actions);
+
+      card.appendChild(thumbBtn);
+      card.appendChild(body);
+      videosList.appendChild(card);
+    });
+  }
+
+  async function loadVideos(rawQuery) {
+    if (state.isLoadingVideos) return;
+    const query = String(rawQuery || "")
+      .replace(/\s+/g, " ")
+      .trim()
+      .slice(0, MAX_VIDEO_QUERY_CHARS);
+
+    if (!query) {
+      showToast("Enter a topic to search YouTube lectures.");
+      return;
+    }
+
+    if (!FILE_ID_REGEX.test(fileId)) {
+      renderVideoFallback(
+        "Note ID missing",
+        "Open a valid note from the directory to search related lectures.",
+        `https://www.youtube.com/results?search_query=${encodeURIComponent(`${query} lecture tutorial`)}`
+      );
+      return;
+    }
+
+    const cacheKey = normalizeVideoQueryKey(query);
+    if (cacheKey && state.videoCache.has(cacheKey)) {
+      renderVideosResult(state.videoCache.get(cacheKey));
+      return;
+    }
+
+    state.isLoadingVideos = true;
+    setVideoButtonsDisabled(true);
+    if (videoStatusBar && videoStatusText && videoCachedBadge) {
+      videoStatusBar.hidden = false;
+      videoStatusText.textContent = `Searching lectures for "${query}"…`;
+      videoCachedBadge.hidden = true;
+    }
+    if (videosList) {
+      videosList.innerHTML = `<div class="msg-card msg-loading"><div class="preview-spinner" aria-hidden="true"></div><span>Finding related YouTube lectures…</span></div>`;
+    }
+
+    try {
+      const apiUrl = `/api/videos?id=${encodeURIComponent(fileId)}&q=${encodeURIComponent(query)}`;
+      const resp = await fetch(apiUrl, { method: "GET", credentials: "omit" });
+      const data = await resp.json().catch(() => null);
+      const fallbackUrl =
+        (data && data.fallbackUrl) ||
+        `https://www.youtube.com/results?search_query=${encodeURIComponent(`${query} lecture tutorial`)}`;
+
+      if (!resp.ok || !data) {
+        renderVideoFallback(
+          "Could not load videos",
+          (data && data.error) || `Request failed (HTTP ${resp.status}).`,
+          fallbackUrl
+        );
+        return;
+      }
+
+      const result = {
+        query,
+        videos: Array.isArray(data.videos) ? data.videos : [],
+        cached: Boolean(data.cached),
+        quotaExceeded: Boolean(data.quotaExceeded),
+        fallbackUrl,
+        error: data.error || "",
+      };
+
+      if (cacheKey && !result.error) {
+        state.videoCache.set(cacheKey, result);
+      }
+      renderVideosResult(result);
+    } catch {
+      renderVideoFallback(
+        "Network error",
+        "Could not reach the video finder right now. Try opening YouTube directly.",
+        `https://www.youtube.com/results?search_query=${encodeURIComponent(`${query} lecture tutorial`)}`
+      );
+    } finally {
+      state.isLoadingVideos = false;
+      setVideoButtonsDisabled(false);
+    }
+  }
+
+  function openVideoModal(video) {
+    if (!videoModal || !videoModalIframe) return;
+    videoModalTitle.textContent = video.title;
+    videoModalChannel.textContent = video.channelTitle;
+    videoModalExternal.href = video.url;
+    videoModalIframe.src = `https://www.youtube-nocookie.com/embed/${encodeURIComponent(
+      video.videoId
+    )}?rel=0&modestbranding=1&autoplay=1`;
+    videoModal.hidden = false;
+  }
+
+  function closeVideoModal() {
+    if (!videoModal || videoModal.hidden) return;
+    videoModal.hidden = true;
+    if (videoModalIframe) {
+      videoModalIframe.src = "";
+    }
+  }
+
+  if (videoSearchForm) {
+    videoSearchForm.addEventListener("submit", (event) => {
+      event.preventDefault();
+      loadVideos(videoSearchInput.value);
+    });
+  }
+
+  if (videoPageBtn) {
+    videoPageBtn.addEventListener("click", () => {
+      const pageText = state.pageTexts.get(state.currentPage) || "";
+      const extracted = extractPageTopic(pageText);
+      const query = extracted || cleanNoteTitleForSearch(titleParam);
+      if (!extracted) {
+        showToast(
+          state.isImageFile
+            ? "Image note — searching using note title."
+            : "Scanned/empty page — searching using note title."
+        );
+      }
+      if (videoSearchInput) videoSearchInput.value = query;
+      loadVideos(query);
+    });
+  }
+
+  if (videoModalClose) videoModalClose.addEventListener("click", closeVideoModal);
+  if (videoModalBackdrop) videoModalBackdrop.addEventListener("click", closeVideoModal);
+
   document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && videoModal && !videoModal.hidden) {
+      closeVideoModal();
+      return;
+    }
+    if (videoModal && !videoModal.hidden) return;
     const tag = document.activeElement?.tagName;
     if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
     if (event.key === "ArrowLeft") goToPage(state.currentPage - 1);
@@ -821,5 +1245,8 @@
   initResizer();
   docTitle.textContent = titleParam;
   document.title = `${titleParam} — Teach this PDF`;
+  if (videoSearchInput) {
+    videoSearchInput.value = cleanNoteTitleForSearch(titleParam);
+  }
   loadPdf();
 })();

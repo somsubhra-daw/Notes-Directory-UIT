@@ -12,7 +12,8 @@ Browser
        ├── GET  /api/directory → Proxies Google Apps Script (POST + secret token, cached)
        ├── POST /api/upload    → Validates file type/magic bytes → RECENTLY UPLOADED (UNORGANISED)
        ├── GET  /api/pdf?id=   → CORS-safe Google Drive PDF proxy for pdf.js
-       └── POST /api/teach     → Calls Gemini Flash-Lite (Interactions API) + optional KV cache
+       ├── POST /api/teach     → Calls Gemini Flash-Lite (Interactions API) + KV cache (30d)
+       └── GET  /api/videos?id=&q= → YouTube Data API v3 lecture finder + KV cache (14d)
 ```
 
 ## Required Cloudflare Worker Secrets (`Settings → Variables and Secrets`)
@@ -24,12 +25,13 @@ Set all of these as **Type: `Secret`** (never commit them to GitHub):
 | `APPS_SCRIPT_URL` | Yes | Your private Google Apps Script `/exec` URL |
 | `APPS_SCRIPT_SECRET` | Yes | Matches `API_SECRET` in Apps Script Properties |
 | `GEMINI_API_KEY` | Yes (for Tutor) | Free-tier key from [Google AI Studio](https://aistudio.google.com/apikey) |
+| `YOUTUBE_API_KEY` | Optional (for Videos) | Free [YouTube Data API v3](https://console.cloud.google.com/apis/library/youtube.googleapis.com) key for the **Videos** tab (falls back to a direct YouTube search link if unset or quota is hit) |
 | `GEMINI_MODEL` | Optional | Defaults to `gemini-3.5-flash-lite` |
 | `ALLOWED_ORIGIN` | Optional | Extra CORS origin(s), comma-separated (same-origin & `localhost` always allowed) |
 
 ## Optional: Enable Cloudflare KV Caching (`TUTOR_CACHE`)
 
-Caching `"teach_page"` lessons saves free-tier Gemini quota (0 API calls on repeat visits for 30 days). The Worker works fine without KV, too.
+Caching all 4 preset tutor modes saves free-tier Gemini quota (0 API calls on repeat visits for 30 days). Caching YouTube searches saves YouTube Data API v3 quota (0 API calls on repeat queries for 14 days). The Worker works fine without KV, too.
 
 1. Run:
    ```powershell
