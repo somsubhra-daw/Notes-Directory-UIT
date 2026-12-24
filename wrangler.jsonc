@@ -7,5 +7,11 @@
     "directory": "./public",
     "binding": "ASSETS",
     "run_worker_first": ["/api/*"]
-  }
+  },
+  "kv_namespaces": [
+    {
+      "binding": "TUTOR_CACHE",
+      "id": "28c4e5fe9ad64bdbb112afdf91d52b69"
+    }
+  ]
 }
