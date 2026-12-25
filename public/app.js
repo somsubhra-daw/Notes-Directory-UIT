@@ -265,22 +265,58 @@
     return "";
   }
 
+  function normalizeForSearch(str) {
+    return String(str || "")
+      .toLowerCase()
+      .replace(/['’`]/g, "")
+      .replace(/[^a-z0-9\s]+/g, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+  }
+
+  function compactForSearch(str) {
+    return String(str || "")
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "");
+  }
+
+  function buildHighlightPattern(term) {
+    const compact = compactForSearch(term);
+    if (!compact) return escapeRegExp(term);
+    if (compact.length === 1) return escapeRegExp(compact);
+    // Allow optional separators (-, _, ., /, ', spaces) between characters: "pn" matches "P-N" & "PN"
+    return compact
+      .split("")
+      .map(escapeRegExp)
+      .join("[\\s\\-_./'’`]*");
+  }
+
   function highlightText(text, query) {
     const raw = String(text);
     const trimmed = query.trim();
     if (!trimmed) return escapeHtml(raw);
 
-    const terms = Array.from(new Set(trimmed.split(/\s+/).filter(Boolean)))
-      .sort((a, b) => b.length - a.length)
-      .map(escapeRegExp);
-    if (!terms.length) return escapeHtml(raw);
+    const patterns = Array.from(
+      new Set(
+        trimmed
+          .split(/\s+/)
+          .filter(Boolean)
+          .sort((a, b) => b.length - a.length)
+          .map(buildHighlightPattern)
+      )
+    );
+    if (!patterns.length) return escapeHtml(raw);
 
-    const regex = new RegExp(`(${terms.join("|")})`, "gi");
+    const regex = new RegExp(`(${patterns.join("|")})`, "gi");
     let result = "";
     let lastIndex = 0;
     let match;
 
     while ((match = regex.exec(raw)) !== null) {
+      if (match[0].length === 0) {
+        regex.lastIndex += 1;
+        continue;
+      }
       result += escapeHtml(raw.slice(lastIndex, match.index));
       result += `<mark>${escapeHtml(match[0])}</mark>`;
       lastIndex = match.index + match[0].length;
@@ -292,8 +328,18 @@
 
   function matchesAllTerms(searchable, terms) {
     if (!terms.length) return true;
-    const haystack = searchable.toLowerCase();
-    return terms.every((term) => haystack.includes(term));
+    const rawHaystack = String(searchable || "").toLowerCase();
+    const normHaystack = normalizeForSearch(rawHaystack);
+    const compactHaystack = compactForSearch(rawHaystack);
+
+    return terms.every((term) => {
+      if (rawHaystack.includes(term)) return true;
+      const normTerm = normalizeForSearch(term);
+      if (normTerm && normHaystack.includes(normTerm)) return true;
+      const compactTerm = compactForSearch(term);
+      if (compactTerm && compactHaystack.includes(compactTerm)) return true;
+      return false;
+    });
   }
 
   function showToast(message) {
@@ -534,6 +580,47 @@
     `;
   }
 
+  function getLatestFiveDirectoryFiles() {
+    const seen = new Set();
+    state.recentlyUploaded.forEach((it) => {
+      const k = (it && (it.fileId || it.url)) || "";
+      if (k) seen.add(k);
+    });
+
+    const pool = [];
+    state.semesters.forEach((semester) => {
+      (semester.papers || []).forEach((paper) => {
+        const pushList = (list, kindLabel) => {
+          (list || []).forEach((item) => {
+            const key = item.fileId || item.url || "";
+            if (!key || seen.has(key)) return;
+            seen.add(key);
+            const contextTag = [paper.code, kindLabel].filter(Boolean).join(" · ");
+            pool.push({
+              ...item,
+              tag: item.tag ? `${contextTag} · ${item.tag}` : contextTag,
+            });
+          });
+        };
+        pushList(paper.notes, "Notes");
+        pushList(paper.pyqs, "PYQs");
+      });
+    });
+
+    (state.syllabus || []).forEach((item) => {
+      const key = item.fileId || item.url || "";
+      if (!key || seen.has(key)) return;
+      seen.add(key);
+      pool.push({
+        ...item,
+        tag: item.tag ? `Syllabus · ${item.tag}` : "Syllabus",
+      });
+    });
+
+    pool.sort((a, b) => (b.updatedAt || "").localeCompare(a.updatedAt || ""));
+    return pool.slice(0, 5);
+  }
+
   function renderRecentSection(rawQuery, terms) {
     if (state.loading || state.error) {
       recentSection.hidden = true;
@@ -541,7 +628,7 @@
       return 0;
     }
 
-    const matchedRecent = state.recentlyUploaded.filter((item) => {
+    const matchedUnorganised = state.recentlyUploaded.filter((item) => {
       if (!terms.length) return true;
       return matchesAllTerms(
         `recently uploaded unorganised ${item.title} ${item.tag || ""} ${item.format || ""}`,
@@ -549,17 +636,55 @@
       );
     });
 
-    // When searching with no matches in recently uploaded, hide it cleanly.
-    // When NOT searching, always keep Recently Uploaded (Unorganised) visible to viewers!
-    if (terms.length > 0 && matchedRecent.length === 0) {
+    const latestFiveAll = getLatestFiveDirectoryFiles();
+    const matchedLatest = latestFiveAll.filter((item) => {
+      if (!terms.length) return true;
+      return matchesAllTerms(
+        `recently uploaded latest ${item.title} ${item.tag || ""} ${item.format || ""}`,
+        terms
+      );
+    });
+
+    // When searching with no matches in either sub-list, hide cleanly.
+    // When NOT searching, keep Recently Uploaded visible to viewers!
+    if (terms.length > 0 && matchedUnorganised.length === 0 && matchedLatest.length === 0) {
       recentSection.hidden = true;
       recentSection.innerHTML = "";
       return 0;
     }
 
-    const bodyContent = matchedRecent.length > 0
-      ? `<ul class="resource-list">${matchedRecent.map((item) => renderResourceItem(item, rawQuery)).join("")}</ul>`
-      : `<p class="recent-empty">No unorganised uploads yet. Have notes or PYQs to share? Click <strong>Upload</strong> to add them here!</p>`;
+    const latestBlockHtml =
+      matchedLatest.length > 0
+        ? `
+          <div class="recent-subgroup">
+            <div class="recent-subgroup-head">
+              <span class="recent-subgroup-title">Latest 5 uploaded</span>
+              <span class="subsection-count">${matchedLatest.length}</span>
+            </div>
+            <ul class="resource-list">${matchedLatest.map((item) => renderResourceItem(item, rawQuery)).join("")}</ul>
+          </div>
+        `
+        : "";
+
+    const unorganisedBody =
+      matchedUnorganised.length > 0
+        ? `<ul class="resource-list">${matchedUnorganised.map((item) => renderResourceItem(item, rawQuery)).join("")}</ul>`
+        : `<p class="recent-empty">No unorganised uploads yet. Have notes or PYQs to share? Click <strong>Upload file</strong> to add them here!</p>`;
+
+    const unorganisedBlockHtml =
+      terms.length === 0 || matchedUnorganised.length > 0
+        ? `
+          <div class="recent-subgroup">
+            <div class="recent-subgroup-head">
+              <span class="recent-subgroup-title">Unorganised uploads</span>
+              ${matchedUnorganised.length > 0 ? `<span class="subsection-count">${matchedUnorganised.length}</span>` : ""}
+            </div>
+            ${unorganisedBody}
+          </div>
+        `
+        : "";
+
+    const totalBadgeCount = matchedUnorganised.length + matchedLatest.length;
 
     recentSection.hidden = false;
     recentSection.innerHTML = `
@@ -567,8 +692,7 @@
         <div class="recent-header">
           <div class="recent-title-group">
             <h2 class="recent-title">Recently Uploaded</h2>
-            <span class="recent-badge">Unorganised</span>
-            ${matchedRecent.length > 0 ? `<span class="subsection-count">${matchedRecent.length}</span>` : ""}
+            ${totalBadgeCount > 0 ? `<span class="subsection-count">${totalBadgeCount}</span>` : ""}
           </div>
           <button type="button" class="refresh-btn" data-open-upload="true">
             ${ICONS.upload}
@@ -576,12 +700,14 @@
           </button>
         </div>
         <div class="recent-body">
-          ${bodyContent}
+          ${unorganisedBlockHtml}
+          ${latestBlockHtml}
         </div>
       </div>
     `;
 
-    return matchedRecent.length;
+    // Only count unorganised items here to avoid double-counting directory items in search totals
+    return matchedUnorganised.length;
   }
 
   function formatStorageGb(bytes) {
@@ -779,7 +905,8 @@
 
     const totalItems = totalVisibleNotes + totalVisiblePyqs + visibleRecentCount;
     const hasDirectoryResults = semesterHtmlParts.length > 0;
-    const hasAnyContent = hasDirectoryResults || visibleRecentCount > 0 || !isFiltering;
+    const hasRecentVisible = !recentSection.hidden;
+    const hasAnyContent = hasDirectoryResults || hasRecentVisible || !isFiltering;
 
     emptyState.hidden = hasAnyContent;
 
@@ -791,7 +918,10 @@
       emptyResetBtn.hidden = false;
       resultsStatus.textContent = state.isLiveMode && state.updatedAt ? formatSyncedStatus() : "";
     } else if (isFiltering) {
-      resultsStatus.textContent = `Showing ${totalItems} ${totalItems === 1 ? "result" : "results"}`;
+      resultsStatus.textContent =
+        totalItems > 0
+          ? `Showing ${totalItems} ${totalItems === 1 ? "result" : "results"}`
+          : "Showing matching recent files";
     } else if (state.isLiveMode && state.updatedAt) {
       resultsStatus.textContent = formatSyncedStatus();
     } else {
