@@ -59,6 +59,9 @@
   const hofCount = document.getElementById("hofCount");
   const hofList = document.getElementById("hofList");
   const storageNotice = document.getElementById("storageNotice");
+  const syllabusDropdown = document.getElementById("syllabusDropdown");
+  const syllabusBtn = document.getElementById("syllabusBtn");
+  const syllabusMenu = document.getElementById("syllabusMenu");
 
   // Upload modal elements
   const uploadBtn = document.getElementById("uploadBtn");
@@ -117,6 +120,7 @@
   const state = {
     semesters: [],
     recentlyUploaded: [],
+    syllabus: [],
     contributors: [],
     storageBytes: null,
     selectedSemesterId: "", // "" means show all non-empty semesters
@@ -645,6 +649,7 @@
     renderStorageFooter();
     renderSemesterGrid();
     renderHallOfFame();
+    renderSyllabusDropdown();
     syncExploreActiveState();
 
     if (state.loading) {
@@ -812,6 +817,104 @@
     searchInput.focus();
   }
 
+  /* ---------- Syllabus Navbar Dropdown ---------- */
+  function closeSyllabusMenu() {
+    if (!syllabusMenu || !syllabusBtn) return;
+    syllabusMenu.hidden = true;
+    syllabusBtn.setAttribute("aria-expanded", "false");
+  }
+
+  function renderSyllabusDropdown() {
+    if (!syllabusMenu) return;
+    if (state.loading) {
+      syllabusMenu.innerHTML = `<p class="nav-dropdown-empty">Loading syllabus…</p>`;
+      return;
+    }
+    const items = Array.isArray(state.syllabus) ? state.syllabus : [];
+    if (items.length === 0) {
+      syllabusMenu.innerHTML = `<p class="nav-dropdown-empty">No syllabus uploaded yet.</p>`;
+      return;
+    }
+
+    syllabusMenu.innerHTML = items
+      .map((item) => {
+        const safeUrl = sanitizeExternalUrl(item.url);
+        if (!safeUrl) return "";
+        const previewUrl = buildPreviewUrl(safeUrl);
+        const downloadUrl = buildDownloadUrl(safeUrl);
+        const fmt = String(item.format || "PDF").toUpperCase();
+        const badgeClass = getFileBadgeClass(fmt);
+        const fileId = extractDriveFileId(item, safeUrl);
+        const isTeachable = fmt === "PDF" || TEACHABLE_IMAGE_FORMATS.has(fmt);
+        const teachUrl =
+          isTeachable && fileId
+            ? `tutor.html?id=${encodeURIComponent(fileId)}&title=${encodeURIComponent(item.title || "Syllabus")}&format=${encodeURIComponent(fmt)}`
+            : "";
+        const metaText = [item.tag, fmt, item.size].filter(Boolean).join(" · ");
+
+        return `
+          <button
+            type="button"
+            class="nav-dropdown-item"
+            role="menuitem"
+            data-syllabus-preview="true"
+            data-preview-url="${escapeHtml(previewUrl)}"
+            data-view-url="${escapeHtml(safeUrl)}"
+            data-download-url="${escapeHtml(downloadUrl)}"
+            data-teach-url="${escapeHtml(teachUrl)}"
+            data-title="${escapeHtml(item.title || "Syllabus")}"
+            data-format="${escapeHtml(fmt)}"
+            data-meta="${escapeHtml(metaText)}"
+          >
+            <span class="file-type-badge ${badgeClass}" aria-hidden="true">${escapeHtml(fmt.slice(0, 4))}</span>
+            <span class="nav-dropdown-item-info">
+              <span class="nav-dropdown-item-title">${escapeHtml(item.title || "Syllabus")}</span>
+              ${metaText ? `<span class="nav-dropdown-item-meta">${escapeHtml(metaText)}</span>` : ""}
+            </span>
+          </button>
+        `;
+      })
+      .join("");
+  }
+
+  if (syllabusBtn && syllabusMenu) {
+    syllabusBtn.addEventListener("click", (event) => {
+      event.stopPropagation();
+      const willOpen = syllabusMenu.hidden;
+      syllabusMenu.hidden = !willOpen;
+      syllabusBtn.setAttribute("aria-expanded", String(willOpen));
+      if (willOpen) renderSyllabusDropdown();
+    });
+
+    syllabusMenu.addEventListener("click", (event) => {
+      const btn = event.target.closest("[data-syllabus-preview]");
+      if (!btn) return;
+      closeSyllabusMenu();
+      if (btn.dataset.previewUrl) {
+        openPreviewModal(btn);
+      } else if (btn.dataset.viewUrl) {
+        window.open(btn.dataset.viewUrl, "_blank", "noopener,noreferrer");
+      }
+    });
+
+    document.addEventListener("click", (event) => {
+      if (
+        syllabusDropdown &&
+        !syllabusMenu.hidden &&
+        !syllabusDropdown.contains(event.target)
+      ) {
+        closeSyllabusMenu();
+      }
+    });
+
+    document.addEventListener("keydown", (event) => {
+      if (event.key === "Escape" && !syllabusMenu.hidden) {
+        closeSyllabusMenu();
+        syllabusBtn.focus();
+      }
+    });
+  }
+
   async function loadDirectory({ forceRefresh = false } = {}) {
     state.loading = true;
     state.error = "";
@@ -844,6 +947,7 @@
 
       state.semesters = normalizeSemesters(payload.semesters || []);
       state.recentlyUploaded = Array.isArray(payload.recentlyUploaded) ? payload.recentlyUploaded : [];
+      state.syllabus = Array.isArray(payload.syllabus) ? payload.syllabus : [];
       state.contributors = Array.isArray(payload.contributors) ? payload.contributors : [];
       state.storageBytes =
         typeof payload.storageBytes === "number" && Number.isFinite(payload.storageBytes)
@@ -2003,6 +2107,8 @@
       setupBanner.hidden = false;
       state.semesters = normalizeSemesters(sampleData);
       state.recentlyUploaded = [];
+      state.syllabus = [];
+      renderSyllabusDropdown();
       renderQuickNav(state.semesters);
       render();
       return;

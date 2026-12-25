@@ -2278,6 +2278,7 @@ function sanitizePayload(payload, fallbackDept) {
     storageBytes,
     semesters,
     recentlyUploaded: sanitizeItems(payload.recentlyUploaded),
+    syllabus: sanitizeItems(payload.syllabus),
     contributors: sanitizeContributors(payload.contributors),
   };
 }
