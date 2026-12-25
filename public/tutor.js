@@ -94,7 +94,9 @@
   const fileId = (params.get("id") || "").trim();
   const titleParam = (params.get("title") || "Lecture Notes").trim();
   const formatParam = (params.get("format") || "PDF").trim().toUpperCase();
-  const IMAGE_FORMATS = new Set(["JPG", "JPEG", "PNG", "WEBP", "GIF", "BMP"]);
+  const IMAGE_FORMATS = new Set([
+    "JPG", "JPEG", "PNG", "WEBP", "GIF", "BMP", "IMG", "AVIF", "HEIC", "HEIF", "TIFF", "TIF",
+  ]);
 
   const state = {
     pdfDoc: null,

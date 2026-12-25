@@ -1881,6 +1881,11 @@ mark {
   animation: none;
 }
 
+.progress-fill.is-error {
+  background: var(--error-text);
+  animation: none;
+}
+
 .item-progress-wrap {
   margin-top: 6px;
   display: flex;

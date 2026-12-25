@@ -12,7 +12,9 @@
   const uploadEndpoint = String(config.UPLOAD_ENDPOINT || "/api/upload").trim();
   const department = String(config.DEPARTMENT || "CSE").trim();
   const isFileProtocol = window.location.protocol === "file:";
-  const TEACHABLE_IMAGE_FORMATS = new Set(["JPG", "JPEG", "PNG", "WEBP", "GIF", "BMP"]);
+  const TEACHABLE_IMAGE_FORMATS = new Set([
+    "JPG", "JPEG", "PNG", "WEBP", "GIF", "BMP", "IMG", "AVIF", "HEIC", "HEIF", "TIFF", "TIF",
+  ]);
   const ALLOWED_HOSTS = new Set(["drive.google.com", "docs.google.com"]);
   const MAX_RAW_SELECT_BYTES = 50 * 1024 * 1024; // 50 MB max per file before compression
   const MAX_UPLOAD_BYTES = 50 * 1024 * 1024; // 50 MB max per file (direct resumable upload)
@@ -895,7 +897,7 @@
       uploadBatchProgress.hidden = true;
       if (batchProgressFill) {
         batchProgressFill.style.width = "0%";
-        batchProgressFill.classList.remove("is-active", "is-done");
+        batchProgressFill.classList.remove("is-active", "is-done", "is-error");
       }
       if (batchProgressLabel) batchProgressLabel.textContent = "Preparing upload…";
       if (batchProgressMeta) batchProgressMeta.textContent = "0%";
@@ -1375,15 +1377,20 @@
   function updateBatchProgressDom(readyItems, doneCount, failedCount) {
     if (!uploadBatchProgress) return;
     const totalBytes = readyItems.reduce((sum, it) => sum + (it.blob ? it.blob.size : 0), 0);
-    const loadedBytes = readyItems.reduce((sum, it) => sum + (it.loadedBytes || 0), 0);
+    const loadedBytes = readyItems.reduce(
+      (sum, it) => sum + (it.status === "error" ? 0 : it.loadedBytes || 0),
+      0
+    );
     const pct = totalBytes > 0 ? Math.min(100, Math.round((loadedBytes / totalBytes) * 100)) : 0;
     const completed = doneCount + failedCount;
+    const hasErrors = completed === readyItems.length && failedCount > 0;
 
     uploadBatchProgress.hidden = false;
     if (batchProgressFill) {
-      batchProgressFill.style.width = `${pct}%`;
+      batchProgressFill.style.width = `${hasErrors && doneCount === 0 ? 100 : pct}%`;
       batchProgressFill.classList.toggle("is-active", completed < readyItems.length);
       batchProgressFill.classList.toggle("is-done", completed === readyItems.length && failedCount === 0);
+      batchProgressFill.classList.toggle("is-error", hasErrors);
     }
     if (batchProgressLabel) {
       batchProgressLabel.textContent =
@@ -1600,11 +1607,16 @@
           state.storageBytes += item.blob.size;
         }
         if (uploadedFile) {
+          // Ensure format & fileId are present immediately so the Teach button shows without refresh
+          if (!uploadedFile.format && item.ext) {
+            uploadedFile.format = item.ext.toUpperCase();
+          }
           state.recentlyUploaded.unshift(uploadedFile);
         }
       } catch (err) {
         item.status = "error";
-        item.loadedBytes = item.blob ? item.blob.size : 0;
+        item.progress = 0;
+        item.loadedBytes = 0;
         item.errorMsg = err && err.message ? err.message : "Upload failed.";
         failedCount += 1;
       }
