@@ -146,6 +146,9 @@ export default {
     const response = await handleWorkerRequest(request, env, ctx);
     return withSecurityHeaders(response);
   },
+  async scheduled(event, env, ctx) {
+    ctx.waitUntil(runNewNotesPushCheck(env).catch(() => {}));
+  },
 };
 
 function withSecurityHeaders(response) {
@@ -247,6 +250,24 @@ async function handleWorkerRequest(request, env, ctx) {
       return handleVideosRequest(request, env, ctx, url);
     }
 
+    if (path === "/api/push/public-key") {
+      return handlePushPublicKey(request, env, url);
+    }
+
+    if (path === "/api/push/subscribe") {
+      return handlePushSubscribe(request, env, url);
+    }
+
+    if (path === "/api/push/unsubscribe") {
+      return handlePushUnsubscribe(request, env, url);
+    }
+
+    if (path === "/api/recent-alerts") {
+      const blocked = await checkScraperGuard(request, ctx, url, true);
+      if (blocked) return blocked;
+      return handleRecentAlertsRequest(request, env, url);
+    }
+
     if (path.startsWith("/api/")) {
       return jsonError("Not found", 404);
     }
@@ -258,11 +279,23 @@ async function handleWorkerRequest(request, env, ctx) {
     } else if (!headers.has("X-Robots-Tag")) {
       headers.set("X-Robots-Tag", "noai, noimageai");
     }
-    return new Response(assetResp.body, {
+
+    const baseResp = new Response(assetResp.body, {
       status: assetResp.status,
       statusText: assetResp.statusText,
       headers,
     });
+
+    // Inject dynamic Open Graph & Twitter Card metadata for rich link previews
+    if (
+      assetResp.ok &&
+      (path === "/" || path === "/index.html" || path === "/tutor.html") &&
+      (headers.get("Content-Type") || "").toLowerCase().includes("text/html")
+    ) {
+      return injectDynamicOgTags(baseResp, url, path);
+    }
+
+    return baseResp;
 }
 
 /* ==========================================================================
@@ -2730,8 +2763,19 @@ function sanitizePayload(payload, fallbackDept) {
   const rawBytes = Number(payload.storageBytes);
   const storageBytes = Number.isFinite(rawBytes) && rawBytes >= 0 ? Math.floor(rawBytes) : null;
 
+  const departments = Array.isArray(payload.departments)
+    ? Array.from(
+        new Set(
+          payload.departments
+            .map((d) => cleanText(d, 32))
+            .filter((d) => DEPT_REGEX.test(d))
+        )
+      ).slice(0, 20)
+    : [];
+
   return {
     department: cleanText(payload.department, 40) || fallbackDept,
+    departments: departments.length > 0 ? departments : [cleanText(payload.department, 40) || fallbackDept],
     updatedAt: cleanText(payload.updatedAt, 40) || new Date().toISOString(),
     storageBytes,
     semesters,
@@ -2825,4 +2869,481 @@ function jsonError(message, status, extraHeaders = {}) {
       ...extraHeaders,
     },
   });
+}
+
+/* ==========================================================================
+   Dynamic Open Graph & Twitter Card Injector (HTMLRewriter)
+   ========================================================================== */
+
+function injectDynamicOgTags(response, reqUrl, path) {
+  const ogImageUrl = `${reqUrl.origin}/og-preview.png`;
+  const pageUrl = reqUrl.toString();
+
+  let title = "University Institute of Technology · Burdwan University — Notes, PYQs & AI Tutor";
+  let description =
+    "All UIT Burdwan University Notes, PYQs, Syllabus & interactive Gemini AI Tutor in one clean, offline-ready place.";
+
+  if (path === "/tutor.html") {
+    const rawTitle = cleanText(reqUrl.searchParams.get("title") || "", 120);
+    const fmt = cleanText(reqUrl.searchParams.get("format") || "PDF", 12).toUpperCase();
+    if (rawTitle) {
+      title = `${rawTitle} — UIT BU Notes & AI Tutor`;
+      description = `Open, preview & study "${rawTitle}" (${fmt}) with full-document Gemini AI Tutor, step-by-step solutions, and curated YouTube lectures.`;
+    }
+  } else {
+    const sharedNote = cleanText(reqUrl.searchParams.get("title") || "", 120);
+    if (sharedNote) {
+      title = `${sharedNote} — UIT BU Notes`;
+      description = `Preview and download "${sharedNote}" right on UIT Burdwan University Notes Directory.`;
+    }
+  }
+
+  return new HTMLRewriter()
+    .on('meta[property="og:title"]', {
+      element(el) {
+        el.setAttribute("content", title);
+      },
+    })
+    .on('meta[property="og:description"]', {
+      element(el) {
+        el.setAttribute("content", description);
+      },
+    })
+    .on('meta[property="og:image"]', {
+      element(el) {
+        el.setAttribute("content", ogImageUrl);
+      },
+    })
+    .on('meta[property="og:url"]', {
+      element(el) {
+        el.setAttribute("content", pageUrl);
+      },
+    })
+    .on('meta[name="twitter:title"]', {
+      element(el) {
+        el.setAttribute("content", title);
+      },
+    })
+    .on('meta[name="twitter:description"]', {
+      element(el) {
+        el.setAttribute("content", description);
+      },
+    })
+    .on('meta[name="twitter:image"]', {
+      element(el) {
+        el.setAttribute("content", ogImageUrl);
+      },
+    })
+    .transform(response);
+}
+
+/* ==========================================================================
+   Full Background Web Push (VAPID ES256 + RFC 8291 aes128gcm) & Cron Diff
+   ========================================================================== */
+
+const PUSH_SUBS_KEY = "push_subs_v1";
+const PUSH_SEEN_KEY = "push_seen_files_v1";
+const RECENT_ALERTS_KEY = "recent_alerts_v1";
+const MAX_PUSH_SUBS = 500;
+const MAX_RECENT_ALERTS = 15;
+const ALLOWED_PUSH_HOST_REGEX =
+  /(^|\.)(fcm\.googleapis\.com|android\.googleapis\.com|updates\.push\.services\.mozilla\.com|notify\.windows\.com|push\.apple\.com)$/i;
+
+function isValidPushEndpoint(rawUrl) {
+  try {
+    const u = new URL(String(rawUrl || ""));
+    return u.protocol === "https:" && ALLOWED_PUSH_HOST_REGEX.test(u.hostname);
+  } catch {
+    return false;
+  }
+}
+
+function handlePushPublicKey(request, env, reqUrl) {
+  const cors = corsHeadersFor(request, env, reqUrl, "GET, OPTIONS");
+  if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: cors });
+  const pub = String(env.VAPID_PUBLIC_KEY || "").trim();
+  const priv = String(env.VAPID_PRIVATE_KEY || "").trim();
+  return jsonOk({ configured: Boolean(pub && priv), publicKey: pub || "" }, cors);
+}
+
+async function handlePushSubscribe(request, env, reqUrl) {
+  if (request.method !== "POST") return jsonError("Method not allowed", 405);
+  const origin = request.headers.get("Origin");
+  if (origin && origin !== reqUrl.origin) return jsonError("Forbidden origin", 403);
+
+  let body;
+  try {
+    const raw = await request.text();
+    if (raw.length > 8192) return jsonError("Payload too large", 413);
+    body = JSON.parse(raw);
+  } catch {
+    return jsonError("Invalid JSON", 400);
+  }
+
+  const endpoint = cleanText(body && body.endpoint, 600);
+  const p256dh = cleanText(body && body.keys && body.keys.p256dh, 200);
+  const auth = cleanText(body && body.keys && body.keys.auth, 100);
+  const branch = cleanText(body && body.branch, 32) || "ALL";
+
+  if (!isValidPushEndpoint(endpoint) || !p256dh || !auth) {
+    return jsonError("Invalid push subscription.", 400);
+  }
+
+  const existing = (await readTutorCache(env, PUSH_SUBS_KEY)) || { subs: [] };
+  const list = Array.isArray(existing.subs) ? existing.subs : [];
+  const filtered = list.filter((s) => s && s.endpoint !== endpoint);
+  filtered.push({
+    endpoint,
+    keys: { p256dh, auth },
+    branch: DEPT_REGEX.test(branch) ? branch.toUpperCase() : "ALL",
+    createdAt: new Date().toISOString(),
+  });
+
+  const capped = filtered.slice(-MAX_PUSH_SUBS);
+  await writeTutorCache(env, PUSH_SUBS_KEY, { subs: capped }, 60 * 60 * 24 * 365);
+  return jsonOk({ ok: true, count: capped.length });
+}
+
+async function handlePushUnsubscribe(request, env, reqUrl) {
+  if (request.method !== "POST") return jsonError("Method not allowed", 405);
+  const origin = request.headers.get("Origin");
+  if (origin && origin !== reqUrl.origin) return jsonError("Forbidden origin", 403);
+
+  let body;
+  try {
+    body = JSON.parse(await request.text());
+  } catch {
+    return jsonError("Invalid JSON", 400);
+  }
+  const endpoint = cleanText(body && body.endpoint, 600);
+  if (!endpoint) return jsonError("Missing endpoint", 400);
+
+  const existing = (await readTutorCache(env, PUSH_SUBS_KEY)) || { subs: [] };
+  const list = Array.isArray(existing.subs) ? existing.subs : [];
+  const next = list.filter((s) => s && s.endpoint !== endpoint);
+  if (next.length !== list.length) {
+    await writeTutorCache(env, PUSH_SUBS_KEY, { subs: next }, 60 * 60 * 24 * 365);
+  }
+  return jsonOk({ ok: true });
+}
+
+async function handleRecentAlertsRequest(request, env) {
+  if (request.method !== "GET") return jsonError("Method not allowed", 405);
+  const data = (await readTutorCache(env, RECENT_ALERTS_KEY)) || { alerts: [] };
+  return jsonOk({ alerts: Array.isArray(data.alerts) ? data.alerts : [] });
+}
+
+async function fetchBranchPayloadForCron(config, dept) {
+  const resp = await fetch(config.upstreamUrl.toString(), {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Accept: "application/json" },
+    body: JSON.stringify({
+      token: config.appsScriptSecret,
+      dept,
+      refresh: false,
+    }),
+    redirect: "follow",
+  });
+  if (!resp.ok) return null;
+  const raw = await resp.json().catch(() => null);
+  if (!raw || raw.error) return null;
+  return sanitizePayload(raw, dept);
+}
+
+function collectBranchFileEntries(payload) {
+  const entries = [];
+  const branch = String(payload.department || "CSE").trim();
+
+  (payload.semesters || []).forEach((sem) => {
+    (sem.papers || []).forEach((paper) => {
+      const code = paper.code || sem.title || "Notes";
+      (paper.notes || []).forEach((item) => {
+        if (!item.fileId) return;
+        entries.push({
+          key: `${branch.toUpperCase()}:${item.fileId}`,
+          fileId: item.fileId,
+          branch,
+          paperCode: code,
+          kind: "Notes",
+          title: item.title || "Untitled",
+          format: item.format || "PDF",
+        });
+      });
+      (paper.pyqs || []).forEach((item) => {
+        if (!item.fileId) return;
+        entries.push({
+          key: `${branch.toUpperCase()}:${item.fileId}`,
+          fileId: item.fileId,
+          branch,
+          paperCode: code,
+          kind: "PYQs",
+          title: item.title || "Untitled",
+          format: item.format || "PDF",
+        });
+      });
+    });
+  });
+
+  (payload.syllabus || []).forEach((item) => {
+    if (!item.fileId) return;
+    entries.push({
+      key: `SYLLABUS:${item.fileId}`,
+      fileId: item.fileId,
+      branch: "",
+      paperCode: "Syllabus",
+      kind: "Syllabus",
+      title: item.title || "Syllabus",
+      format: item.format || "PDF",
+    });
+  });
+
+  return entries;
+}
+
+async function runNewNotesPushCheck(env) {
+  const config = getValidatedUpstreamUrl(env);
+  if (config.error) return;
+
+  // 1. Fetch CSE first to discover ALL branches dynamically (auto-picks up new branches!)
+  const firstPayload = await fetchBranchPayloadForCron(config, "CSE");
+  if (!firstPayload) return;
+
+  const allBranches = Array.from(
+    new Set(
+      (firstPayload.departments || ["CSE"]).map((d) => String(d || "").trim()).filter(Boolean)
+    )
+  );
+  const allEntries = collectBranchFileEntries(firstPayload);
+
+  for (const branch of allBranches) {
+    if (branch.toUpperCase() === firstPayload.department.toUpperCase()) continue;
+    const branchPayload = await fetchBranchPayloadForCron(config, branch).catch(() => null);
+    if (branchPayload) {
+      allEntries.push(...collectBranchFileEntries(branchPayload));
+    }
+  }
+
+  const prevSeenObj = (await readTutorCache(env, PUSH_SEEN_KEY)) || {};
+  const prevSeenKeys = new Set(Array.isArray(prevSeenObj.keys) ? prevSeenObj.keys : []);
+  const currentKeys = allEntries.map((e) => e.key);
+
+  // First run: silently seed snapshot without spamming anyone
+  if (prevSeenKeys.size === 0) {
+    await writeTutorCache(env, PUSH_SEEN_KEY, { keys: currentKeys }, 60 * 60 * 24 * 365);
+    return;
+  }
+
+  const newEntries = allEntries.filter((e) => !prevSeenKeys.has(e.key));
+  if (newEntries.length === 0) {
+    // 0 KV writes when nothing changed!
+    return;
+  }
+
+  // Persist updated seen set
+  await writeTutorCache(env, PUSH_SEEN_KEY, { keys: currentKeys }, 60 * 60 * 24 * 365);
+
+  const showBranchPrefix = allBranches.length > 1;
+  const formattedAlerts = newEntries.slice(0, 10).map((entry) => {
+    const branchPrefix = showBranchPrefix && entry.branch ? `[${entry.branch}] ` : "";
+    const msg = `${branchPrefix}${entry.kind} "${entry.title}" added to ${entry.paperCode}`;
+    return {
+      id: entry.key,
+      message: msg,
+      fileId: entry.fileId,
+      title: entry.title,
+      format: entry.format,
+      branch: entry.branch,
+      paperCode: entry.paperCode,
+      kind: entry.kind,
+      url: `/tutor.html?id=${encodeURIComponent(entry.fileId)}&title=${encodeURIComponent(entry.title)}&format=${encodeURIComponent(entry.format)}`,
+      createdAt: new Date().toISOString(),
+    };
+  });
+
+  // Save in-app alert history (for users without push too)
+  const prevAlertsObj = (await readTutorCache(env, RECENT_ALERTS_KEY)) || { alerts: [] };
+  const mergedAlerts = [
+    ...formattedAlerts,
+    ...(Array.isArray(prevAlertsObj.alerts) ? prevAlertsObj.alerts : []),
+  ].slice(0, MAX_RECENT_ALERTS);
+  await writeTutorCache(env, RECENT_ALERTS_KEY, { alerts: mergedAlerts }, 60 * 60 * 24 * 30);
+
+  // Send real encrypted Web Push notifications if VAPID secrets are configured
+  const vapidPub = String(env.VAPID_PUBLIC_KEY || "").trim();
+  const vapidPriv = String(env.VAPID_PRIVATE_KEY || "").trim();
+  const vapidSubject = String(env.VAPID_SUBJECT || "mailto:admin@example.com").trim();
+  if (!vapidPub || !vapidPriv) return;
+
+  const subsObj = (await readTutorCache(env, PUSH_SUBS_KEY)) || { subs: [] };
+  const subs = Array.isArray(subsObj.subs) ? subsObj.subs : [];
+  if (subs.length === 0) return;
+
+  const pushPayload =
+    formattedAlerts.length === 1
+      ? {
+          title: "UIT BU Notes — New Upload",
+          body: formattedAlerts[0].message,
+          url: formattedAlerts[0].url,
+        }
+      : {
+          title: `UIT BU Notes — ${newEntries.length} New Files`,
+          body: formattedAlerts
+            .slice(0, 2)
+            .map((a) => a.message)
+            .join(" · "),
+          url: "/",
+        };
+
+  const aliveSubs = [];
+  for (const sub of subs) {
+    try {
+      const status = await sendWebPushNotification(sub, pushPayload, vapidPub, vapidPriv, vapidSubject);
+      if (status !== 404 && status !== 410) {
+        aliveSubs.push(sub);
+      }
+    } catch {
+      aliveSubs.push(sub);
+    }
+  }
+
+  if (aliveSubs.length !== subs.length) {
+    await writeTutorCache(env, PUSH_SUBS_KEY, { subs: aliveSubs }, 60 * 60 * 24 * 365);
+  }
+}
+
+/* ---------- Pure WebCrypto RFC 8291 (aes128gcm) + VAPID ES256 ---------- */
+
+function base64UrlEncodeBytes(bytes) {
+  let bin = "";
+  for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+  return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
+}
+
+function base64UrlDecodeToBytes(str) {
+  const padded = String(str || "")
+    .replace(/-/g, "+")
+    .replace(/_/g, "/")
+    .padEnd(Math.ceil(String(str || "").length / 4) * 4, "=");
+  const bin = atob(padded);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
+function concatBytes(...arrays) {
+  const total = arrays.reduce((sum, a) => sum + a.length, 0);
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const a of arrays) {
+    out.set(a, offset);
+    offset += a.length;
+  }
+  return out;
+}
+
+async function hkdfExpand(prk, info, length) {
+  const key = await crypto.subtle.importKey("raw", prk, { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const input = concatBytes(info, new Uint8Array([1]));
+  const sig = new Uint8Array(await crypto.subtle.sign("HMAC", key, input));
+  return sig.slice(0, length);
+}
+
+async function hkdfExtract(salt, ikm) {
+  const key = await crypto.subtle.importKey("raw", salt, { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  return new Uint8Array(await crypto.subtle.sign("HMAC", key, ikm));
+}
+
+async function createVapidJwt(endpoint, vapidPubB64, vapidPrivB64, subject) {
+  const aud = new URL(endpoint).origin;
+  const exp = Math.floor(Date.now() / 1000) + 12 * 3600;
+  const enc = new TextEncoder();
+  const headerB64 = base64UrlEncodeBytes(enc.encode(JSON.stringify({ typ: "JWT", alg: "ES256" })));
+  const payloadB64 = base64UrlEncodeBytes(enc.encode(JSON.stringify({ aud, exp, sub: subject })));
+  const unsigned = `${headerB64}.${payloadB64}`;
+
+  const pubBytes = base64UrlDecodeToBytes(vapidPubB64); // 65 bytes uncompressed: 0x04 + X(32) + Y(32)
+  const privJwk = {
+    kty: "EC",
+    crv: "P-256",
+    x: base64UrlEncodeBytes(pubBytes.slice(1, 33)),
+    y: base64UrlEncodeBytes(pubBytes.slice(33, 65)),
+    d: vapidPrivB64,
+    ext: true,
+  };
+  const key = await crypto.subtle.importKey(
+    "jwk",
+    privJwk,
+    { name: "ECDSA", namedCurve: "P-256" },
+    false,
+    ["sign"]
+  );
+  const sig = new Uint8Array(
+    await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, key, enc.encode(unsigned))
+  );
+  return `${unsigned}.${base64UrlEncodeBytes(sig)}`;
+}
+
+async function encryptWebPushPayload(plaintextStr, userPublicKeyB64, userAuthB64) {
+  const enc = new TextEncoder();
+  const plaintext = enc.encode(plaintextStr);
+  const uaPublicBytes = base64UrlDecodeToBytes(userPublicKeyB64);
+  const authSecret = base64UrlDecodeToBytes(userAuthB64);
+
+  const localKeyPair = await crypto.subtle.generateKey(
+    { name: "ECDH", namedCurve: "P-256" },
+    true,
+    ["deriveBits"]
+  );
+  const uaPublicKey = await crypto.subtle.importKey(
+    "raw",
+    uaPublicBytes,
+    { name: "ECDH", namedCurve: "P-256" },
+    false,
+    []
+  );
+  const asPublicBytes = new Uint8Array(await crypto.subtle.exportKey("raw", localKeyPair.publicKey));
+  const sharedSecret = new Uint8Array(
+    await crypto.subtle.deriveBits({ name: "ECDH", public: uaPublicKey }, localKeyPair.privateKey, 256)
+  );
+
+  // RFC 8291 key derivation
+  const prkKey = await hkdfExtract(authSecret, sharedSecret);
+  const keyInfo = concatBytes(enc.encode("WebPush: info\0"), uaPublicBytes, asPublicBytes);
+  const ikm = await hkdfExpand(prkKey, keyInfo, 32);
+
+  const salt = crypto.getRandomValues(new Uint8Array(16));
+  const prk = await hkdfExtract(salt, ikm);
+  const cek = await hkdfExpand(prk, enc.encode("Content-Encoding: aes128gcm\0"), 16);
+  const nonce = await hkdfExpand(prk, enc.encode("Content-Encoding: nonce\0"), 12);
+
+  const aesKey = await crypto.subtle.importKey("raw", cek, { name: "AES-GCM" }, false, ["encrypt"]);
+  const paddedPlaintext = concatBytes(plaintext, new Uint8Array([2])); // RFC 8188 delimiter 0x02
+  const ciphertext = new Uint8Array(
+    await crypto.subtle.encrypt({ name: "AES-GCM", iv: nonce }, aesKey, paddedPlaintext)
+  );
+
+  // RFC 8188 header: salt(16) + rs(4 big-endian = 4096) + idlen(1 = 65) + keyid(65)
+  const rs = new Uint8Array([0x00, 0x00, 0x10, 0x00]);
+  const idlen = new Uint8Array([asPublicBytes.length]);
+  return concatBytes(salt, rs, idlen, asPublicBytes, ciphertext);
+}
+
+async function sendWebPushNotification(sub, payloadObj, vapidPub, vapidPriv, subject) {
+  const jwt = await createVapidJwt(sub.endpoint, vapidPub, vapidPriv, subject);
+  const encrypted = await encryptWebPushPayload(
+    JSON.stringify(payloadObj),
+    sub.keys.p256dh,
+    sub.keys.auth
+  );
+  const resp = await fetch(sub.endpoint, {
+    method: "POST",
+    headers: {
+      Authorization: `vapid t=${jwt}, k=${vapidPub}`,
+      "Content-Encoding": "aes128gcm",
+      "Content-Type": "application/octet-stream",
+      TTL: "86400",
+    },
+    body: encrypted,
+  });
+  return resp.status;
 }

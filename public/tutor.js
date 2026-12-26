@@ -25,7 +25,14 @@
 
   // DOM elements
   const docTitle = document.getElementById("docTitle");
-  const themeToggleBtn = document.getElementById("themeToggleBtn");
+  const shareNoteBtn = document.getElementById("shareNoteBtn");
+  const tutorSettingsWrap = document.getElementById("tutorSettingsWrap");
+  const tutorSettingsBtn = document.getElementById("tutorSettingsBtn");
+  const tutorSettingsMenu = document.getElementById("tutorSettingsMenu");
+  const tutorThemeSwitch = document.getElementById("tutorThemeSwitch");
+  const tutorOfflineSwitch = document.getElementById("tutorOfflineSwitch");
+  const tutorCacheUsageText = document.getElementById("tutorCacheUsageText");
+  const tutorClearCacheBtn = document.getElementById("tutorClearCacheBtn");
   const downloadPdfLink = document.getElementById("downloadPdfLink");
   const openDriveLink = document.getElementById("openDriveLink");
   const navSearchWrap = document.getElementById("navSearchWrap");
@@ -149,15 +156,92 @@
       : "light";
   }
 
-  themeToggleBtn.addEventListener("click", () => {
-    const next = getCurrentTheme() === "dark" ? "light" : "dark";
-    document.documentElement.setAttribute("data-theme", next);
+  async function refreshTutorCacheUi() {
+    if (!tutorCacheUsageText || !window.UITOfflineCache) return;
     try {
-      localStorage.setItem("uit_notes_theme", next);
+      const stats = await window.UITOfflineCache.getCacheStats();
+      tutorCacheUsageText.textContent = `${window.UITOfflineCache.formatSize(stats.bytes)} / ${window.UITOfflineCache.formatSize(stats.maxBytes)} · ${stats.count} ${stats.count === 1 ? "file" : "files"}`;
     } catch {
-      // Ignore storage errors
+      tutorCacheUsageText.textContent = "0 B / 512 MB used";
     }
-  });
+  }
+
+  function syncTutorSettingsUi() {
+    if (tutorThemeSwitch) tutorThemeSwitch.checked = getCurrentTheme() === "dark";
+    if (tutorOfflineSwitch && window.UITOfflineCache) {
+      tutorOfflineSwitch.checked = window.UITOfflineCache.isOfflineEnabled();
+    }
+    refreshTutorCacheUi();
+  }
+
+  if (tutorSettingsBtn && tutorSettingsMenu) {
+    tutorSettingsBtn.addEventListener("click", (event) => {
+      event.stopPropagation();
+      const willOpen = tutorSettingsMenu.hidden;
+      tutorSettingsMenu.hidden = !willOpen;
+      tutorSettingsBtn.setAttribute("aria-expanded", String(willOpen));
+      if (willOpen) syncTutorSettingsUi();
+    });
+    document.addEventListener("click", (event) => {
+      if (tutorSettingsWrap && !tutorSettingsMenu.hidden && !tutorSettingsWrap.contains(event.target)) {
+        tutorSettingsMenu.hidden = true;
+        tutorSettingsBtn.setAttribute("aria-expanded", "false");
+      }
+    });
+  }
+
+  if (tutorThemeSwitch) {
+    tutorThemeSwitch.addEventListener("change", () => {
+      const next = tutorThemeSwitch.checked ? "dark" : "light";
+      document.documentElement.setAttribute("data-theme", next);
+      try {
+        localStorage.setItem("uit_notes_theme", next);
+      } catch {
+        // Ignore storage errors
+      }
+    });
+  }
+
+  if (tutorOfflineSwitch) {
+    tutorOfflineSwitch.addEventListener("change", () => {
+      if (!window.UITOfflineCache) return;
+      const enabled = tutorOfflineSwitch.checked;
+      window.UITOfflineCache.setOfflineEnabled(enabled);
+      showToast(enabled ? "Offline Mode ON (512 MB · 14 days)." : "Offline Mode OFF.");
+      refreshTutorCacheUi();
+    });
+  }
+
+  if (tutorClearCacheBtn) {
+    tutorClearCacheBtn.addEventListener("click", async () => {
+      if (!window.UITOfflineCache) return;
+      await window.UITOfflineCache.clearOfflineCache();
+      showToast("Offline cache cleared.");
+      refreshTutorCacheUi();
+    });
+  }
+
+  if (shareNoteBtn) {
+    shareNoteBtn.addEventListener("click", async () => {
+      const shareUrl = window.location.href;
+      const msg = `Check out "${titleParam}" (${formatParam}) on UIT BU Notes — preview it fast or study it with Gemini AI Tutor!`;
+      const fullText = `${msg}\n${shareUrl}`;
+      if (typeof navigator.share === "function") {
+        try {
+          await navigator.share({ title: titleParam, text: msg, url: shareUrl });
+          return;
+        } catch {
+          // Fall back to clipboard copy
+        }
+      }
+      try {
+        await navigator.clipboard.writeText(fullText);
+        showToast("Note link & message copied!");
+      } catch {
+        showToast("Could not copy automatically.");
+      }
+    });
+  }
 
   function showToast(msg) {
     toastEl.textContent = msg;
@@ -284,6 +368,49 @@
     try {
       const fileUrl = `/api/pdf?id=${encodeURIComponent(fileId)}`;
 
+      // Check 512 MB / 14-day LRU on-device offline cache FIRST!
+      if (window.UITOfflineCache && window.UITOfflineCache.isOfflineEnabled()) {
+        const cachedResp = await window.UITOfflineCache.getCachedFile(fileUrl);
+        if (cachedResp) {
+          const ct = (cachedResp.headers.get("Content-Type") || "").toLowerCase();
+          if (state.isImageFile || ct.startsWith("image/")) {
+            state.isImageFile = true;
+            const blob = await cachedResp.blob();
+            const objUrl = URL.createObjectURL(blob);
+            const img = await new Promise((resolve, reject) => {
+              const el = new Image();
+              el.onload = () => resolve(el);
+              el.onerror = () => reject(new Error("Could not decode cached image."));
+              el.src = objUrl;
+            });
+            state.imageObj = img;
+            state.totalPages = 1;
+            state.currentPage = 1;
+            state.fileReady = true;
+            state.pageTexts.set(1, "");
+            pageInput.max = "1";
+            pageCountText.textContent = "/ 1";
+            pdfLoading.hidden = true;
+            pdfError.hidden = true;
+            pdfCanvas.hidden = false;
+            await renderCurrentImage();
+            return;
+          }
+          const ab = await cachedResp.arrayBuffer();
+          state.pdfDoc = await window.pdfjsLib.getDocument({ data: ab }).promise;
+          state.fileReady = true;
+          state.totalPages = state.pdfDoc.numPages;
+          state.currentPage = 1;
+          pageInput.max = String(state.totalPages);
+          pageCountText.textContent = `/ ${state.totalPages}`;
+          pdfLoading.hidden = true;
+          pdfError.hidden = true;
+          pdfCanvas.hidden = false;
+          await renderCurrentPage();
+          return;
+        }
+      }
+
       if (state.isImageFile) {
         pdfLoadingText.textContent = "Loading image from Google Drive…";
         const resp = await fetch(fileUrl, { method: "GET", credentials: "omit" });
@@ -294,6 +421,13 @@
           );
         }
         const blob = await resp.blob();
+        if (window.UITOfflineCache && window.UITOfflineCache.isOfflineEnabled()) {
+          window.UITOfflineCache.putCachedFile(fileUrl, blob, {
+            fileId,
+            title: titleParam,
+            mimeType: blob.type || "image/jpeg",
+          });
+        }
         const objUrl = URL.createObjectURL(blob);
         const img = await new Promise((resolve, reject) => {
           const el = new Image();
@@ -325,6 +459,21 @@
           disableAutoFetch: true,
         });
         state.pdfDoc = await streamTask.promise;
+        // Silently save full PDF into 512 MB / 14d LRU offline cache in the background
+        if (window.UITOfflineCache && window.UITOfflineCache.isOfflineEnabled()) {
+          fetch(fileUrl, { method: "GET", credentials: "omit" })
+            .then((r) => (r.ok ? r.blob() : null))
+            .then((blob) => {
+              if (blob && blob.size > 0) {
+                window.UITOfflineCache.putCachedFile(fileUrl, blob, {
+                  fileId,
+                  title: titleParam,
+                  mimeType: blob.type || "application/pdf",
+                });
+              }
+            })
+            .catch(() => {});
+        }
       } catch {
         // Fallback: fetch full file cleanly (also handles image files missing format param)
         const resp = await fetch(fileUrl, { method: "GET", credentials: "omit" });
@@ -1573,6 +1722,7 @@
 
   // Init
   initTheme();
+  syncTutorSettingsUi();
   initResizer();
   initNavbarNoteSearch();
   docTitle.textContent = titleParam;

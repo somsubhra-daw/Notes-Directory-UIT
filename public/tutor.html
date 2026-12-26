@@ -21,6 +21,17 @@
   <meta name="theme-color" media="(prefers-color-scheme: light)" content="#fafafa" />
   <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#050505" />
   <title>Teach this PDF — University Institute of Technology · Burdwan University</title>
+  <meta name="description" content="Open, preview & study UIT Burdwan University notes with full-PDF Gemini AI Tutor and curated YouTube lectures." />
+  <meta property="og:type" content="article" />
+  <meta property="og:site_name" content="UIT BU Notes Directory" />
+  <meta property="og:title" content="Teach this PDF — UIT BU Notes & AI Tutor" />
+  <meta property="og:description" content="Open, preview & study UIT Burdwan University notes with full-PDF Gemini AI Tutor and curated YouTube lectures." />
+  <meta property="og:image" content="/og-preview.png" />
+  <meta property="og:url" content="/tutor.html" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:title" content="Teach this PDF — UIT BU Notes & AI Tutor" />
+  <meta name="twitter:description" content="Study notes side-by-side with Gemini AI Tutor and curated YouTube lectures." />
+  <meta name="twitter:image" content="/og-preview.png" />
   <link rel="icon" type="image/png" href="Logo_of_UIT.png" />
   <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin />
   <link rel="preconnect" href="https://drive.google.com" crossorigin />
@@ -83,22 +94,54 @@
           <path d="m21 21-4.3-4.3"></path>
         </svg>
       </button>
-      <button type="button" id="themeToggleBtn" class="icon-btn" aria-label="Toggle dark or light theme" title="Toggle theme">
-        <svg class="icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path>
-        </svg>
-        <svg class="icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <circle cx="12" cy="12" r="5"></circle>
-          <line x1="12" y1="1" x2="12" y2="3"></line>
-          <line x1="12" y1="21" x2="12" y2="23"></line>
-          <line x1="4.22" y1="4.22" x2="5.64" y2="5.64"></line>
-          <line x1="18.36" y1="18.36" x2="19.78" y2="19.78"></line>
-          <line x1="1" y1="12" x2="3" y2="12"></line>
-          <line x1="21" y1="12" x2="23" y2="12"></line>
-          <line x1="4.22" y1="19.78" x2="5.64" y2="18.36"></line>
-          <line x1="18.36" y1="5.64" x2="19.78" y2="4.22"></line>
+      <button type="button" id="shareNoteBtn" class="icon-btn" aria-label="Share this note" title="Share this note">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="18" cy="5" r="3"></circle>
+          <circle cx="6" cy="12" r="3"></circle>
+          <circle cx="18" cy="19" r="3"></circle>
+          <line x1="8.59" y1="13.51" x2="15.42" y2="17.49"></line>
+          <line x1="15.41" y1="6.51" x2="8.59" y2="10.49"></line>
         </svg>
       </button>
+      <div class="settings-wrap" id="tutorSettingsWrap">
+        <button type="button" id="tutorSettingsBtn" class="icon-btn" aria-haspopup="menu" aria-expanded="false" aria-controls="tutorSettingsMenu" aria-label="Settings" title="Settings">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="3"></circle>
+            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
+          </svg>
+        </button>
+        <div id="tutorSettingsMenu" class="settings-menu" role="menu" aria-label="Study settings" hidden>
+          <div class="settings-head">
+            <h2 class="settings-title">Settings</h2>
+          </div>
+          <label class="settings-row">
+            <span class="settings-row-info">
+              <span class="settings-row-label">Dark Mode</span>
+              <span class="settings-row-desc">Switch light / dark theme</span>
+            </span>
+            <span class="toggle-switch">
+              <input type="checkbox" id="tutorThemeSwitch" aria-label="Toggle dark mode" />
+              <span class="toggle-slider"></span>
+            </span>
+          </label>
+          <label class="settings-row">
+            <span class="settings-row-info">
+              <span class="settings-row-label">Offline Mode</span>
+              <span class="settings-row-desc">Cache notes up to 512 MB (14 days)</span>
+            </span>
+            <span class="toggle-switch">
+              <input type="checkbox" id="tutorOfflineSwitch" aria-label="Toggle offline mode caching" checked />
+              <span class="toggle-slider"></span>
+            </span>
+          </label>
+          <div class="settings-cache-box">
+            <div class="settings-cache-row">
+              <span id="tutorCacheUsageText">0 B / 512 MB used</span>
+              <button type="button" id="tutorClearCacheBtn" class="settings-clear-btn">Clear</button>
+            </div>
+          </div>
+        </div>
+      </div>
       <a id="downloadPdfLink" class="icon-btn" href="#" target="_blank" rel="noopener noreferrer nofollow" aria-label="Download PDF" title="Download PDF" hidden>
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
@@ -373,6 +416,7 @@
   <script src="https://cdn.jsdelivr.net/npm/dompurify@3.1.6/dist/purify.min.js" integrity="sha384-+VfUPEb0PdtChMwmBcBmykRMDd+v6D/oFmB3rZM/puCMDYcIvF968OimRh4KQY9a" crossorigin="anonymous"></script>
   <script src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js" integrity="sha384-7zkQWkzuo3B5mTepMUcHkMB5jZaolc2xDwL6VFqjFALcbeS9Ggm/Yr2r3Dy4lfFg" crossorigin="anonymous"></script>
   <script src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js" integrity="sha384-43gviWU0YVjaDtb/GhzOouOXtZMP/7XUzwPTstBeZFe/+rCMvRwr4yROQP43s0Xk" crossorigin="anonymous"></script>
+  <script src="offline-cache.js"></script>
   <script src="tutor.js"></script>
 </body>
 </html>

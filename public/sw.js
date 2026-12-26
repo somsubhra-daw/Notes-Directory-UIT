@@ -5,11 +5,12 @@
  * that can be found in the LICENSE file.
  */
 
-const CACHE_NAME = "uit-bu-notes-v22";
+const CACHE_NAME = "uit-bu-notes-v23";
 const STATIC_ASSETS = [
   "/",
   "/index.html",
   "/styles.css",
+  "/offline-cache.js",
   "/app.js",
   "/config.js",
   "/tutor.html",
@@ -18,6 +19,7 @@ const STATIC_ASSETS = [
   "/privacy.html",
   "/terms.html",
   "/Logo_of_UIT.png",
+  "/og-preview.png",
   "/icon-192.png",
   "/icon-512.png",
   "/manifest.webmanifest",
@@ -72,5 +74,59 @@ self.addEventListener("fetch", (event) => {
         return response;
       })
       .catch(() => caches.match(req))
+  );
+});
+
+// Background Web Push notifications (even when the browser tab is closed!)
+self.addEventListener("push", (event) => {
+  let data = {
+    title: "UIT BU Notes — New Upload",
+    body: "A new note or PYQ was just added!",
+    url: "/",
+  };
+  if (event.data) {
+    try {
+      const parsed = event.data.json();
+      if (parsed && typeof parsed === "object") {
+        data = {
+          title: parsed.title || data.title,
+          body: parsed.body || data.body,
+          url: parsed.url || "/",
+        };
+      }
+    } catch {
+      data.body = event.data.text() || data.body;
+    }
+  }
+
+  event.waitUntil(
+    self.registration.showNotification(data.title, {
+      body: data.body,
+      icon: "/icon-192.png",
+      badge: "/icon-192.png",
+      tag: "uit-new-notes",
+      renotify: true,
+      data: { url: data.url },
+    })
+  );
+});
+
+self.addEventListener("notificationclick", (event) => {
+  event.notification.close();
+  const targetUrl = (event.notification.data && event.notification.data.url) || "/";
+  event.waitUntil(
+    clients.matchAll({ type: "window", includeUncontrolled: true }).then((windowClients) => {
+      for (const client of windowClients) {
+        if ("focus" in client && client.url.startsWith(self.location.origin)) {
+          if ("navigate" in client && targetUrl) {
+            client.navigate(targetUrl).catch(() => {});
+          }
+          return client.focus();
+        }
+      }
+      if (clients.openWindow) {
+        return clients.openWindow(targetUrl);
+      }
+    })
   );
 });

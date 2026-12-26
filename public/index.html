@@ -21,7 +21,17 @@
   <meta name="theme-color" media="(prefers-color-scheme: light)" content="#fafafa" />
   <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#050505" />
   <title>University Institute of Technology · Burdwan University — CSE Notes &amp; PYQs</title>
-  <meta name="description" content="CSE Notes, PYQs & study resources for University Institute of Technology, Burdwan University." />
+  <meta name="description" content="All UIT Burdwan University Notes, PYQs, Syllabus & interactive Gemini AI Tutor in one clean, offline-ready place." />
+  <meta property="og:type" content="website" />
+  <meta property="og:site_name" content="UIT BU Notes Directory" />
+  <meta property="og:title" content="University Institute of Technology · Burdwan University — Notes, PYQs & AI Tutor" />
+  <meta property="og:description" content="All UIT Burdwan University Notes, PYQs, Syllabus & interactive Gemini AI Tutor in one clean, offline-ready place." />
+  <meta property="og:image" content="/og-preview.png" />
+  <meta property="og:url" content="/" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:title" content="University Institute of Technology · Burdwan University — Notes, PYQs & AI Tutor" />
+  <meta name="twitter:description" content="Instant PDF preview, offline ready, and Gemini AI Tutor for UIT BU students." />
+  <meta name="twitter:image" content="/og-preview.png" />
   <link rel="icon" type="image/png" href="Logo_of_UIT.png" />
   <link rel="preconnect" href="https://drive.google.com" crossorigin />
   <link rel="preconnect" href="https://docs.google.com" crossorigin />
@@ -92,22 +102,6 @@
             <path d="m21 21-4.3-4.3"></path>
           </svg>
         </button>
-        <button type="button" id="themeToggleBtn" class="icon-btn" aria-label="Toggle dark or light theme" title="Toggle theme">
-          <svg class="icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path>
-          </svg>
-          <svg class="icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <circle cx="12" cy="12" r="5"></circle>
-            <line x1="12" y1="1" x2="12" y2="3"></line>
-            <line x1="12" y1="21" x2="12" y2="23"></line>
-            <line x1="4.22" y1="4.22" x2="5.64" y2="5.64"></line>
-            <line x1="18.36" y1="18.36" x2="19.78" y2="19.78"></line>
-            <line x1="1" y1="12" x2="3" y2="12"></line>
-            <line x1="21" y1="12" x2="23" y2="12"></line>
-            <line x1="4.22" y1="19.78" x2="5.64" y2="18.36"></line>
-            <line x1="18.36" y1="5.64" x2="19.78" y2="4.22"></line>
-          </svg>
-        </button>
         <button type="button" id="uploadBtn" class="upload-btn" aria-haspopup="dialog" aria-controls="uploadModal" aria-label="Upload notes or PYQs">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
@@ -125,6 +119,55 @@
             <line x1="15.41" y1="6.51" x2="8.59" y2="10.49"></line>
           </svg>
         </button>
+        <div class="settings-wrap" id="settingsWrap">
+          <button type="button" id="settingsBtn" class="icon-btn" aria-haspopup="menu" aria-expanded="false" aria-controls="settingsMenu" aria-label="Settings" title="Settings">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="12" cy="12" r="3"></circle>
+              <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
+            </svg>
+          </button>
+          <div id="settingsMenu" class="settings-menu" role="menu" aria-label="Site settings" hidden>
+            <div class="settings-head">
+              <h2 class="settings-title">Settings</h2>
+            </div>
+            <label class="settings-row">
+              <span class="settings-row-info">
+                <span class="settings-row-label">Dark Mode</span>
+                <span class="settings-row-desc" id="themeStatusText">Switch light / dark theme</span>
+              </span>
+              <span class="toggle-switch">
+                <input type="checkbox" id="themeToggleSwitch" aria-label="Toggle dark mode" />
+                <span class="toggle-slider"></span>
+              </span>
+            </label>
+            <label class="settings-row">
+              <span class="settings-row-info">
+                <span class="settings-row-label">Offline Mode</span>
+                <span class="settings-row-desc">Cache notes up to 512 MB (14 days)</span>
+              </span>
+              <span class="toggle-switch">
+                <input type="checkbox" id="offlineModeSwitch" aria-label="Toggle offline mode caching" checked />
+                <span class="toggle-slider"></span>
+              </span>
+            </label>
+            <div class="settings-cache-box">
+              <div class="settings-cache-row">
+                <span id="cacheUsageText">0 B / 512 MB used</span>
+                <button type="button" id="clearOfflineCacheBtn" class="settings-clear-btn">Clear</button>
+              </div>
+            </div>
+            <label class="settings-row">
+              <span class="settings-row-info">
+                <span class="settings-row-label">New Notes Alerts</span>
+                <span class="settings-row-desc" id="notifyStatusText">Get notified across all branches</span>
+              </span>
+              <span class="toggle-switch">
+                <input type="checkbox" id="notifyToggleSwitch" aria-label="Toggle new notes notifications" />
+                <span class="toggle-slider"></span>
+              </span>
+            </label>
+          </div>
+        </div>
       </div>
     </div>
   </header>
@@ -283,6 +326,10 @@
     </section>
 
     <!-- Recently Uploaded (Unorganised) -->
+    <div id="newNotesAlertStrip" class="alerts-strip" role="status" aria-live="polite" hidden>
+      <span id="newNotesAlertText" class="alerts-strip-text"></span>
+      <a id="newNotesAlertLink" class="alerts-strip-link" href="#">Open →</a>
+    </div>
     <section id="recentSection" class="recent-section" aria-label="Recently uploaded unorganised files" hidden>
       <!-- Populated dynamically -->
     </section>
@@ -513,6 +560,16 @@
             </svg>
             <span class="action-label">Teach with AI</span>
           </a>
+          <button type="button" id="previewShareBtn" class="action-btn action-preview" aria-label="Share this note" title="Share this note">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="18" cy="5" r="3"></circle>
+              <circle cx="6" cy="12" r="3"></circle>
+              <circle cx="18" cy="19" r="3"></circle>
+              <line x1="8.59" y1="13.51" x2="15.42" y2="17.49"></line>
+              <line x1="15.41" y1="6.51" x2="8.59" y2="10.49"></line>
+            </svg>
+            <span class="action-label">Share</span>
+          </button>
           <a id="previewDownloadBtn" class="action-btn action-download" href="#" target="_blank" rel="noopener noreferrer nofollow" hidden>
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
@@ -590,11 +647,36 @@
     <span class="wa-fab-label">DM maintainer</span>
   </a>
 
+  <!-- New Notes Notification Opt-In Card (WhatsApp-style) -->
+  <div id="notifyPopBackdrop" class="notify-pop-backdrop" role="dialog" aria-modal="true" aria-labelledby="notifyPopTitle" hidden>
+    <div class="notify-pop-card">
+      <button type="button" id="closeNotifyPopBtn" class="modal-close-btn install-pop-close" aria-label="Close notification prompt">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M18 6 6 18"></path>
+          <path d="m6 6 12 12"></path>
+        </svg>
+      </button>
+      <span class="notify-bell-wrap" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="currentColor">
+          <path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"></path>
+          <path d="M13.73 21a2 2 0 0 1-3.46 0"></path>
+        </svg>
+      </span>
+      <h2 id="notifyPopTitle" class="notify-pop-title">Get notifications for new notes</h2>
+      <p class="notify-pop-desc">We'll alert you whenever a new Note or PYQ is added to any paper code — even when the tab is closed.</p>
+      <div class="notify-pop-actions">
+        <button type="button" id="notifyContinueBtn" class="install-btn notify-continue-btn">Continue</button>
+        <button type="button" id="notifyLaterBtn" class="secondary-btn notify-later-btn">Not now</button>
+      </div>
+    </div>
+  </div>
+
   <!-- Subtle toast -->
   <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
 
   <script src="config.js"></script>
   <script src="data.js"></script>
+  <script src="offline-cache.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

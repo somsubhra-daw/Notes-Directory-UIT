@@ -33,7 +33,24 @@
 
   const setupBanner = document.getElementById("setupBanner");
   const navSearchBtn = document.getElementById("navSearchBtn");
-  const themeToggleBtn = document.getElementById("themeToggleBtn");
+  const settingsWrap = document.getElementById("settingsWrap");
+  const settingsBtn = document.getElementById("settingsBtn");
+  const settingsMenu = document.getElementById("settingsMenu");
+  const themeToggleSwitch = document.getElementById("themeToggleSwitch");
+  const themeStatusText = document.getElementById("themeStatusText");
+  const offlineModeSwitch = document.getElementById("offlineModeSwitch");
+  const cacheUsageText = document.getElementById("cacheUsageText");
+  const clearOfflineCacheBtn = document.getElementById("clearOfflineCacheBtn");
+  const notifyToggleSwitch = document.getElementById("notifyToggleSwitch");
+  const notifyStatusText = document.getElementById("notifyStatusText");
+  const notifyPopBackdrop = document.getElementById("notifyPopBackdrop");
+  const closeNotifyPopBtn = document.getElementById("closeNotifyPopBtn");
+  const notifyContinueBtn = document.getElementById("notifyContinueBtn");
+  const notifyLaterBtn = document.getElementById("notifyLaterBtn");
+  const newNotesAlertStrip = document.getElementById("newNotesAlertStrip");
+  const newNotesAlertText = document.getElementById("newNotesAlertText");
+  const newNotesAlertLink = document.getElementById("newNotesAlertLink");
+  const previewShareBtn = document.getElementById("previewShareBtn");
   const homeLogoBtn = document.getElementById("homeLogoBtn");
   const searchInput = document.getElementById("searchInput");
   const clearSearchBtn = document.getElementById("clearSearchBtn");
@@ -2109,6 +2126,7 @@
      ========================================================================== */
 
   let lastPreviewTrigger = null;
+  let currentShareOverride = null;
 
   function openPreviewModal(triggerEl) {
     const previewUrl = sanitizeExternalUrl(triggerEl.dataset.previewUrl);
@@ -2132,6 +2150,19 @@
       } else {
         previewTeachBtn.hidden = true;
       }
+    }
+
+    if (previewShareBtn) {
+      previewShareBtn.onclick = () => {
+        const noteTitle = triggerEl.dataset.title || "Lecture Notes";
+        const teachUrl = triggerEl.dataset.teachUrl || "";
+        const targetPath =
+          teachUrl && teachUrl.startsWith("tutor.html?")
+            ? `${window.location.origin}/${teachUrl}`
+            : `${window.location.origin}/?title=${encodeURIComponent(noteTitle)}`;
+        const noteMsg = `Check out "${noteTitle}" (${fmt}) on UIT BU Notes — preview it fast or study it with AI Tutor!`;
+        openShareModal({ title: noteTitle, message: noteMsg, url: targetPath });
+      };
     }
 
     if (downloadUrl) {
@@ -2327,14 +2358,16 @@
     return window.location.href;
   }
 
-  function openShareModal() {
-    const shareUrl = getShareUrl();
-    const fullText = `${SHARE_MESSAGE}\n${shareUrl}`;
+  function openShareModal(customPayload = null) {
+    currentShareOverride = customPayload && customPayload.url ? customPayload : null;
+    const shareUrl = currentShareOverride ? currentShareOverride.url : getShareUrl();
+    const shareMessage = currentShareOverride ? currentShareOverride.message : SHARE_MESSAGE;
+    const fullText = `${shareMessage}\n${shareUrl}`;
 
-    sharePreview.textContent = SHARE_MESSAGE;
+    sharePreview.textContent = shareMessage;
     shareWhatsapp.href = `https://wa.me/?text=${encodeURIComponent(fullText)}`;
-    shareTelegram.href = `https://t.me/share/url?url=${encodeURIComponent(shareUrl)}&text=${encodeURIComponent(SHARE_MESSAGE)}`;
-    shareX.href = `https://twitter.com/intent/tweet?text=${encodeURIComponent(SHARE_MESSAGE)}&url=${encodeURIComponent(shareUrl)}`;
+    shareTelegram.href = `https://t.me/share/url?url=${encodeURIComponent(shareUrl)}&text=${encodeURIComponent(shareMessage)}`;
+    shareX.href = `https://twitter.com/intent/tweet?text=${encodeURIComponent(shareMessage)}&url=${encodeURIComponent(shareUrl)}`;
     shareLinkedin.href = `https://www.linkedin.com/sharing/share-offsite/?url=${encodeURIComponent(shareUrl)}`;
     nativeShareBtn.hidden = typeof navigator.share !== "function";
 
@@ -2344,11 +2377,14 @@
 
   function closeShareModal() {
     shareModal.hidden = true;
+    currentShareOverride = null;
     shareBtn.focus();
   }
 
   async function copyShareText() {
-    const fullText = `${SHARE_MESSAGE}\n${getShareUrl()}`;
+    const shareUrl = currentShareOverride ? currentShareOverride.url : getShareUrl();
+    const shareMessage = currentShareOverride ? currentShareOverride.message : SHARE_MESSAGE;
+    const fullText = `${shareMessage}\n${shareUrl}`;
     try {
       if (navigator.clipboard && navigator.clipboard.writeText) {
         await navigator.clipboard.writeText(fullText);
@@ -2456,15 +2492,282 @@
     });
   }
 
-  if (themeToggleBtn) {
-    themeToggleBtn.addEventListener("click", () => {
-      const next = getCurrentEffectiveTheme() === "dark" ? "light" : "dark";
+  /* ---------- Settings Dropdown (Theme, Offline 512 MB Cache, Push Alerts) ---------- */
+  const NOTIFY_DISMISS_KEY = "uit_bu_notify_dismissed_at";
+  const NOTIFY_SEEN_ALERT_KEY = "uit_bu_last_seen_alert_id";
+  const NOTIFY_COOLDOWN_MS = 14 * 24 * 60 * 60 * 1000;
+
+  function urlBase64ToUint8Array(base64String) {
+    const padding = "=".repeat((4 - (base64String.length % 4)) % 4);
+    const base64 = (base64String + padding).replace(/-/g, "+").replace(/_/g, "/");
+    const raw = atob(base64);
+    const out = new Uint8Array(raw.length);
+    for (let i = 0; i < raw.length; i++) out[i] = raw.charCodeAt(i);
+    return out;
+  }
+
+  function syncSettingsUi() {
+    const isDark = getCurrentEffectiveTheme() === "dark";
+    if (themeToggleSwitch) themeToggleSwitch.checked = isDark;
+    if (themeStatusText) themeStatusText.textContent = isDark ? "Obsidian dark active" : "Clean light active";
+
+    if (offlineModeSwitch && window.UITOfflineCache) {
+      offlineModeSwitch.checked = window.UITOfflineCache.isOfflineEnabled();
+    }
+    refreshCacheStatsUi();
+
+    if (notifyToggleSwitch) {
+      const supported = "Notification" in window;
+      const granted = supported && Notification.permission === "granted";
+      notifyToggleSwitch.checked = granted;
+      if (notifyStatusText) {
+        notifyStatusText.textContent = !supported
+          ? "Not supported on this browser"
+          : Notification.permission === "denied"
+            ? "Blocked in browser settings"
+            : granted
+              ? "Active across all branches"
+              : "Get notified across all branches";
+      }
+    }
+  }
+
+  async function refreshCacheStatsUi() {
+    if (!cacheUsageText || !window.UITOfflineCache) return;
+    try {
+      const stats = await window.UITOfflineCache.getCacheStats();
+      const usedStr = window.UITOfflineCache.formatSize(stats.bytes);
+      const maxStr = window.UITOfflineCache.formatSize(stats.maxBytes);
+      cacheUsageText.textContent = `${usedStr} / ${maxStr} · ${stats.count} ${stats.count === 1 ? "file" : "files"}`;
+    } catch {
+      cacheUsageText.textContent = "0 B / 512 MB used";
+    }
+  }
+
+  async function subscribeBrowserToWebPush() {
+    if (!("Notification" in window)) {
+      showToast("Notifications are not supported in this browser.");
+      return false;
+    }
+    const perm = await Notification.requestPermission();
+    syncSettingsUi();
+    if (perm !== "granted") {
+      showToast("Notifications blocked — you can enable them in browser settings.");
+      return false;
+    }
+
+    if (!isFileProtocol && "serviceWorker" in navigator && "PushManager" in window) {
+      try {
+        const keyResp = await fetch("/api/push/public-key", { credentials: "omit" });
+        const keyData = await keyResp.json().catch(() => null);
+        if (keyResp.ok && keyData && keyData.configured && keyData.publicKey) {
+          const reg = await navigator.serviceWorker.ready;
+          const existing = await reg.pushManager.getSubscription();
+          const sub =
+            existing ||
+            (await reg.pushManager.subscribe({
+              userVisibleOnly: true,
+              applicationServerKey: urlBase64ToUint8Array(keyData.publicKey),
+            }));
+          await fetch("/api/push/subscribe", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            credentials: "omit",
+            body: JSON.stringify({
+              endpoint: sub.endpoint,
+              keys: sub.toJSON().keys,
+              branch: "ALL",
+            }),
+          });
+        }
+      } catch {
+        // Fallback: in-app & OS Notification API alerts still work smoothly
+      }
+    }
+
+    showToast("New notes notifications enabled!");
+    return true;
+  }
+
+  async function unsubscribeFromWebPush() {
+    if ("serviceWorker" in navigator && "PushManager" in window) {
+      try {
+        const reg = await navigator.serviceWorker.ready;
+        const sub = await reg.pushManager.getSubscription();
+        if (sub) {
+          await fetch("/api/push/unsubscribe", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            credentials: "omit",
+            body: JSON.stringify({ endpoint: sub.endpoint }),
+          }).catch(() => {});
+          await sub.unsubscribe();
+        }
+      } catch {
+        // Ignore
+      }
+    }
+    showToast("Background push alerts turned off.");
+  }
+
+  function closeSettingsMenu() {
+    if (!settingsMenu || !settingsBtn) return;
+    settingsMenu.hidden = true;
+    settingsBtn.setAttribute("aria-expanded", "false");
+  }
+
+  if (settingsBtn && settingsMenu) {
+    settingsBtn.addEventListener("click", (event) => {
+      event.stopPropagation();
+      const willOpen = settingsMenu.hidden;
+      settingsMenu.hidden = !willOpen;
+      settingsBtn.setAttribute("aria-expanded", String(willOpen));
+      if (willOpen) syncSettingsUi();
+    });
+
+    document.addEventListener("click", (event) => {
+      if (settingsWrap && !settingsMenu.hidden && !settingsWrap.contains(event.target)) {
+        closeSettingsMenu();
+      }
+    });
+
+    document.addEventListener("keydown", (event) => {
+      if (event.key === "Escape" && !settingsMenu.hidden) {
+        closeSettingsMenu();
+        settingsBtn.focus();
+      }
+    });
+  }
+
+  if (themeToggleSwitch) {
+    themeToggleSwitch.addEventListener("change", () => {
+      const next = themeToggleSwitch.checked ? "dark" : "light";
       applyThemePreference(next);
       try {
         localStorage.setItem("uit_notes_theme", next);
       } catch {
         // Ignore storage errors
       }
+      syncSettingsUi();
+    });
+  }
+
+  if (offlineModeSwitch) {
+    offlineModeSwitch.addEventListener("change", () => {
+      if (!window.UITOfflineCache) return;
+      const enabled = offlineModeSwitch.checked;
+      window.UITOfflineCache.setOfflineEnabled(enabled);
+      showToast(
+        enabled
+          ? "Offline Mode ON — opened notes cache up to 512 MB (14 days)."
+          : "Offline Mode OFF — new notes won't be cached on device."
+      );
+      refreshCacheStatsUi();
+    });
+  }
+
+  if (clearOfflineCacheBtn) {
+    clearOfflineCacheBtn.addEventListener("click", async () => {
+      if (!window.UITOfflineCache) return;
+      await window.UITOfflineCache.clearOfflineCache();
+      showToast("Offline cache cleared.");
+      refreshCacheStatsUi();
+    });
+  }
+
+  if (notifyToggleSwitch) {
+    notifyToggleSwitch.addEventListener("change", async () => {
+      if (notifyToggleSwitch.checked) {
+        const ok = await subscribeBrowserToWebPush();
+        if (!ok) notifyToggleSwitch.checked = false;
+      } else {
+        await unsubscribeFromWebPush();
+        syncSettingsUi();
+      }
+    });
+  }
+
+  function dismissNotifyPrompt() {
+    if (notifyPopBackdrop) notifyPopBackdrop.hidden = true;
+    try {
+      localStorage.setItem(NOTIFY_DISMISS_KEY, String(Date.now()));
+    } catch {
+      // Ignore
+    }
+  }
+
+  function initNewNotesNotifications() {
+    if (!("Notification" in window) || !notifyPopBackdrop) return;
+    if (Notification.permission === "default") {
+      let dismissedAt = 0;
+      try {
+        dismissedAt = Number(localStorage.getItem(NOTIFY_DISMISS_KEY) || "0");
+      } catch {
+        dismissedAt = 0;
+      }
+      if (!dismissedAt || Date.now() - dismissedAt > NOTIFY_COOLDOWN_MS) {
+        // Show politely after 9s (never collides with the 4.5s install card!)
+        setTimeout(() => {
+          if (installBanner && !installBanner.hidden) return;
+          if (Notification.permission === "default") notifyPopBackdrop.hidden = false;
+        }, 9000);
+      }
+    }
+
+    // Check recent multi-branch alerts from Worker KV
+    if (!isFileProtocol) {
+      fetch("/api/recent-alerts", { credentials: "omit" })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((data) => {
+          const alerts = data && Array.isArray(data.alerts) ? data.alerts : [];
+          if (!alerts.length) return;
+          const latest = alerts[0];
+          let lastSeen = "";
+          try {
+            lastSeen = localStorage.getItem(NOTIFY_SEEN_ALERT_KEY) || "";
+          } catch {
+            lastSeen = "";
+          }
+          if (!lastSeen) {
+            try {
+              localStorage.setItem(NOTIFY_SEEN_ALERT_KEY, latest.id);
+            } catch {
+              // Ignore
+            }
+            return;
+          }
+          if (latest.id !== lastSeen && newNotesAlertStrip && newNotesAlertText && newNotesAlertLink) {
+            newNotesAlertText.textContent = latest.message;
+            newNotesAlertLink.href = latest.url || "#";
+            newNotesAlertStrip.hidden = false;
+            try {
+              localStorage.setItem(NOTIFY_SEEN_ALERT_KEY, latest.id);
+            } catch {
+              // Ignore
+            }
+            if (Notification.permission === "granted" && document.visibilityState === "visible") {
+              new Notification("UIT BU Notes — New Upload", {
+                body: latest.message,
+                icon: "/icon-192.png",
+              });
+            }
+          }
+        })
+        .catch(() => {});
+    }
+  }
+
+  if (notifyContinueBtn) {
+    notifyContinueBtn.addEventListener("click", async () => {
+      if (notifyPopBackdrop) notifyPopBackdrop.hidden = true;
+      await subscribeBrowserToWebPush();
+    });
+  }
+  if (notifyLaterBtn) notifyLaterBtn.addEventListener("click", dismissNotifyPrompt);
+  if (closeNotifyPopBtn) closeNotifyPopBtn.addEventListener("click", dismissNotifyPrompt);
+  if (notifyPopBackdrop) {
+    notifyPopBackdrop.addEventListener("click", (event) => {
+      if (event.target === notifyPopBackdrop) dismissNotifyPrompt();
     });
   }
 
@@ -2625,6 +2928,8 @@
   });
 
   initTheme();
+  syncSettingsUi();
   initPwaInstall();
+  initNewNotesNotifications();
   init();
 })();

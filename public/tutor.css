@@ -1650,3 +1650,64 @@ html:has(.tutor-body) {
     box-shadow: none;
   }
 }
+
+/* ==========================================================================
+   Scrollable Document Pane on Mobile Split Mode + Glassmorphism Panels
+   ========================================================================== */
+
+.pdf-stage {
+  scroll-behavior: smooth;
+  overscroll-behavior: contain;
+}
+
+@supports (backdrop-filter: blur(10px)) {
+  .pdf-toolbar,
+  .panel-tabs,
+  .tutor-status-bar,
+  .video-search-box,
+  .chat-form {
+    background-color: var(--glass-bg-strong);
+    backdrop-filter: var(--glass-blur);
+    -webkit-backdrop-filter: var(--glass-blur);
+  }
+
+  .msg-card,
+  .video-card,
+  .video-modal-card {
+    background-color: var(--glass-bg);
+    backdrop-filter: var(--glass-blur);
+    -webkit-backdrop-filter: var(--glass-blur);
+    border-color: var(--glass-border);
+    box-shadow: var(--glass-highlight);
+  }
+}
+
+/* On mobile, when Tutor & Videos is selected, keep a scrollable PDF strip visible on top! */
+@media (max-width: 860px) {
+  .tutor-workspace[data-active-tab="tutor"] .pdf-pane {
+    display: flex;
+    flex: 0 0 38dvh;
+    max-height: 38dvh;
+    border-bottom: 2px solid var(--gold-border);
+  }
+
+  .tutor-workspace[data-active-tab="tutor"] .ai-pane {
+    display: flex;
+    flex: 1 1 62dvh;
+    min-height: 0;
+  }
+
+  .tutor-workspace[data-active-tab="tutor"] .pdf-toolbar {
+    height: 38px;
+    min-height: 38px;
+    padding: 0 8px;
+    flex-wrap: nowrap;
+    justify-content: space-between;
+  }
+
+  .tutor-workspace[data-active-tab="tutor"] .pdf-stage {
+    padding: 8px;
+    overflow: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+}
