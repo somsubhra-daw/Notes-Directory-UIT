@@ -33,6 +33,7 @@ html:has(.tutor-body) {
 
 /* ---------- Tutor Top Header ---------- */
 .tutor-header {
+  position: relative;
   height: 58px;
   padding: 0 14px;
   display: flex;
@@ -42,7 +43,7 @@ html:has(.tutor-body) {
   background-color: var(--header-bg);
   border-bottom: 1px solid var(--border);
   flex-shrink: 0;
-  z-index: 20;
+  z-index: 40;
 }
 
 .tutor-header-left {
@@ -1435,5 +1436,217 @@ html:has(.tutor-body) {
 @media (max-width: 350px) {
   .video-search-actions {
     grid-template-columns: 1fr;
+  }
+}
+
+/* ==========================================================================
+   Navbar Note-Switcher Search Dropdown
+   ========================================================================== */
+
+.tutor-search-toggle {
+  display: none;
+}
+
+.tutor-search-wrap {
+  position: relative;
+  flex: 0 1 320px;
+  min-width: 180px;
+}
+
+.tutor-search-field {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.tutor-search-icon {
+  position: absolute;
+  left: 11px;
+  width: 15px;
+  height: 15px;
+  color: var(--text-muted);
+  pointer-events: none;
+}
+
+.tutor-search-input {
+  width: 100%;
+  height: 36px;
+  padding: 0 32px 0 34px;
+  font-family: var(--font-sans);
+  font-size: 0.94rem;
+  font-weight: 500;
+  color: var(--text);
+  background-color: var(--surface-subtle);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  outline: none;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.tutor-search-input:focus {
+  border-color: var(--gold);
+  box-shadow: 0 0 0 3px var(--gold-soft);
+}
+
+.tutor-search-clear {
+  position: absolute;
+  right: 6px;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--text-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.tutor-search-clear svg {
+  width: 14px;
+  height: 14px;
+}
+
+.tutor-search-clear:hover {
+  color: var(--text);
+  background-color: var(--pill-hover-bg);
+}
+
+.tutor-search-dropdown {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  width: max(100%, 340px);
+  max-width: min(440px, calc(100vw - 24px));
+  max-height: min(65vh, 420px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 6px;
+  border-radius: var(--radius-md);
+  background-color: var(--surface);
+  border: 1px solid var(--gold-border);
+  box-shadow: var(--shadow-lg);
+  z-index: 70;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.tutor-search-item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 10px;
+  border-radius: 9px;
+  border: 1px solid transparent;
+  text-decoration: none;
+  color: var(--text);
+  background: transparent;
+  cursor: pointer;
+  transition: background-color 0.12s ease, border-color 0.12s ease;
+}
+
+.tutor-search-item:hover,
+.tutor-search-item.is-active-opt {
+  background-color: var(--gold-soft);
+  border-color: var(--gold-border);
+}
+
+.tutor-search-item.is-current {
+  border-color: var(--border-strong);
+  background-color: var(--surface-subtle);
+}
+
+.tutor-search-item-info {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.tutor-search-item-title {
+  font-size: 0.96rem;
+  font-weight: 700;
+  line-height: 1.25;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.tutor-search-item-title mark {
+  background-color: var(--gold-soft);
+  color: var(--gold-text);
+  border-radius: 3px;
+  padding: 0 2px;
+}
+
+.tutor-search-item-meta {
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.tutor-search-item-badge {
+  font-size: 0.72rem;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background-color: var(--gold-soft);
+  color: var(--gold-text);
+  border: 1px solid var(--gold-border);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.tutor-search-status {
+  margin: 0;
+  padding: 12px 10px;
+  font-size: 0.92rem;
+  color: var(--text-muted);
+  text-align: center;
+}
+
+@media (max-width: 860px) {
+  .tutor-search-toggle {
+    display: inline-flex;
+  }
+
+  .tutor-search-wrap {
+    display: none;
+    position: fixed;
+    top: calc(58px + env(safe-area-inset-top));
+    left: 0;
+    right: 0;
+    padding: 8px 10px;
+    background-color: var(--surface);
+    border-bottom: 1px solid var(--gold-border);
+    box-shadow: var(--shadow-md);
+    z-index: 65;
+  }
+
+  .tutor-search-wrap.is-open {
+    display: block;
+  }
+
+  .tutor-search-input {
+    height: 40px;
+    font-size: 1rem;
+  }
+
+  .tutor-search-dropdown {
+    position: static;
+    width: 100%;
+    max-width: none;
+    max-height: 55dvh;
+    margin-top: 8px;
+    box-shadow: none;
   }
 }

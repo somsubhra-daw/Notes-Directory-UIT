@@ -5,7 +5,7 @@
  * that can be found in the LICENSE file.
  */
 
-const CACHE_NAME = "uit-bu-notes-v20";
+const CACHE_NAME = "uit-bu-notes-v21";
 const STATIC_ASSETS = [
   "/",
   "/index.html",

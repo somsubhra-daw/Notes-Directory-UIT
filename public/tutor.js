@@ -28,6 +28,11 @@
   const themeToggleBtn = document.getElementById("themeToggleBtn");
   const downloadPdfLink = document.getElementById("downloadPdfLink");
   const openDriveLink = document.getElementById("openDriveLink");
+  const navSearchWrap = document.getElementById("navSearchWrap");
+  const tutorNavSearch = document.getElementById("tutorNavSearch");
+  const tutorSearchClear = document.getElementById("tutorSearchClear");
+  const tutorSearchDropdown = document.getElementById("tutorSearchDropdown");
+  const tutorSearchToggleBtn = document.getElementById("tutorSearchToggleBtn");
   const mobileTabBtns = Array.from(document.querySelectorAll(".mobile-tab-btn"));
   const tutorWorkspace = document.getElementById("tutorWorkspace");
   const paneResizer = document.getElementById("paneResizer");
@@ -1569,10 +1574,381 @@
   // Init
   initTheme();
   initResizer();
+  initNavbarNoteSearch();
   docTitle.textContent = titleParam;
   document.title = `${titleParam} — Teach this PDF`;
   if (videoSearchInput) {
     videoSearchInput.value = cleanNoteTitleForSearch(titleParam);
   }
   state.pdfLoadPromise = loadPdf();
+
+  /* ---------- Navbar Note-Switcher Search Dropdown ---------- */
+  function initNavbarNoteSearch() {
+    if (!tutorNavSearch || !tutorSearchDropdown) return;
+
+    const DIR_CACHE_KEY = "uit_notes_dir_cache_v1_CSE";
+    const ALLOWED_HOSTS = new Set(["drive.google.com", "docs.google.com"]);
+    let searchableItems = [];
+    let directoryLoaded = false;
+    let loadingDir = false;
+    let activeOptIdx = -1;
+
+    const normalizeSearch = (str) =>
+      String(str || "")
+        .toLowerCase()
+        .replace(/['’`]/g, "")
+        .replace(/[^a-z0-9\s]+/g, " ")
+        .replace(/\s+/g, " ")
+        .trim();
+
+    const compactSearch = (str) =>
+      String(str || "")
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, "");
+
+    const escapeRx = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+    const highlightMatches = (text, query) => {
+      const raw = String(text || "");
+      const trimmed = String(query || "").trim();
+      if (!trimmed) return escapeHtml(raw);
+      const patterns = Array.from(
+        new Set(
+          trimmed
+            .split(/\s+/)
+            .filter(Boolean)
+            .sort((a, b) => b.length - a.length)
+            .map((term) => {
+              const c = compactSearch(term);
+              if (!c) return escapeRx(term);
+              return c.length === 1
+                ? escapeRx(c)
+                : c.split("").map(escapeRx).join("[\\s\\-_./'’`]*");
+            })
+        )
+      );
+      if (!patterns.length) return escapeHtml(raw);
+      const rx = new RegExp(`(${patterns.join("|")})`, "gi");
+      let out = "";
+      let last = 0;
+      let m;
+      while ((m = rx.exec(raw)) !== null) {
+        if (!m[0].length) {
+          rx.lastIndex += 1;
+          continue;
+        }
+        out += escapeHtml(raw.slice(last, m.index));
+        out += `<mark>${escapeHtml(m[0])}</mark>`;
+        last = m.index + m[0].length;
+      }
+      out += escapeHtml(raw.slice(last));
+      return out;
+    };
+
+    const getBadgeClass = (fmt) => {
+      const f = String(fmt || "").toUpperCase();
+      if (f === "PDF") return "is-pdf";
+      if (IMAGE_FORMATS.has(f)) return "is-img";
+      return "is-doc";
+    };
+
+    const safeDriveUrl = (raw) => {
+      try {
+        const u = new URL(String(raw || ""));
+        if (u.protocol === "https:" && ALLOWED_HOSTS.has(u.hostname)) return u.toString();
+      } catch {
+        // Ignore
+      }
+      return "";
+    };
+
+    const extractId = (item, safeUrl) => {
+      const rawId = item && typeof item.fileId === "string" ? item.fileId.trim() : "";
+      if (FILE_ID_REGEX.test(rawId)) return rawId;
+      try {
+        const u = new URL(safeUrl);
+        const m = u.pathname.match(/\/d\/([A-Za-z0-9_-]{10,80})/);
+        if (m && m[1]) return m[1];
+        const q = u.searchParams.get("id") || "";
+        if (FILE_ID_REGEX.test(q)) return q;
+      } catch {
+        // Ignore
+      }
+      return "";
+    };
+
+    const flattenDirectory = (payload) => {
+      const out = [];
+      const seen = new Set();
+      const pushEntry = (item, contextLabel) => {
+        if (!item || typeof item !== "object") return;
+        const url = safeDriveUrl(item.url);
+        if (!url) return;
+        const id = extractId(item, url);
+        const dedupe = id || url;
+        if (seen.has(dedupe)) return;
+        seen.add(dedupe);
+        const fmt = String(item.format || "FILE").toUpperCase();
+        const isTeachable = (fmt === "PDF" || IMAGE_FORMATS.has(fmt)) && Boolean(id);
+        out.push({
+          fileId: id,
+          title: String(item.title || "Untitled Note").trim(),
+          context: [contextLabel, item.tag || ""].filter(Boolean).join(" · "),
+          format: fmt,
+          size: String(item.size || "").trim(),
+          url,
+          isTeachable,
+          href: isTeachable
+            ? `tutor.html?id=${encodeURIComponent(id)}&title=${encodeURIComponent(item.title || "Lecture Notes")}&format=${encodeURIComponent(fmt)}`
+            : url,
+        });
+      };
+
+      (Array.isArray(payload.recentlyUploaded) ? payload.recentlyUploaded : []).forEach((it) =>
+        pushEntry(it, "Recently Uploaded")
+      );
+      (Array.isArray(payload.syllabus) ? payload.syllabus : []).forEach((it) =>
+        pushEntry(it, "Syllabus")
+      );
+      (Array.isArray(payload.semesters) ? payload.semesters : []).forEach((sem) => {
+        (Array.isArray(sem.papers) ? sem.papers : []).forEach((paper) => {
+          const code = paper.code || sem.title || "";
+          (Array.isArray(paper.notes) ? paper.notes : []).forEach((it) =>
+            pushEntry(it, `${code} · Notes`)
+          );
+          (Array.isArray(paper.pyqs) ? paper.pyqs : []).forEach((it) =>
+            pushEntry(it, `${code} · PYQs`)
+          );
+        });
+      });
+
+      return out;
+    };
+
+    const loadIndexFromCacheOrApi = async () => {
+      if (directoryLoaded || loadingDir) return;
+      try {
+        const raw = localStorage.getItem(DIR_CACHE_KEY);
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (parsed && parsed.payload) {
+            searchableItems = flattenDirectory(parsed.payload);
+            directoryLoaded = true;
+            return;
+          }
+        }
+      } catch {
+        // Ignore storage errors
+      }
+
+      loadingDir = true;
+      renderSearchResults(tutorNavSearch.value);
+      try {
+        const resp = await fetch("/api/directory?dept=CSE", {
+          method: "GET",
+          headers: { Accept: "application/json" },
+          credentials: "omit",
+        });
+        const payload = await resp.json().catch(() => null);
+        if (resp.ok && payload && !payload.error) {
+          searchableItems = flattenDirectory(payload);
+          directoryLoaded = true;
+          try {
+            localStorage.setItem(
+              DIR_CACHE_KEY,
+              JSON.stringify({ payload, cachedAt: Date.now(), sig: "" })
+            );
+          } catch {
+            // Ignore
+          }
+        }
+      } catch {
+        // Keep empty gracefully
+      } finally {
+        loadingDir = false;
+        if (!tutorSearchDropdown.hidden) renderSearchResults(tutorNavSearch.value);
+      }
+    };
+
+    const getMatches = (query) => {
+      const trimmed = String(query || "").trim();
+      if (!trimmed) {
+        return searchableItems.slice(0, 8);
+      }
+      const terms = trimmed.toLowerCase().split(/\s+/).filter(Boolean);
+      return searchableItems
+        .filter((it) => {
+          const hay = `${it.title} ${it.context} ${it.format}`.toLowerCase();
+          const normHay = normalizeSearch(hay);
+          const compHay = compactSearch(hay);
+          return terms.every((t) => {
+            if (hay.includes(t)) return true;
+            const nt = normalizeSearch(t);
+            if (nt && normHay.includes(nt)) return true;
+            const ct = compactSearch(t);
+            return Boolean(ct && compHay.includes(ct));
+          });
+        })
+        .slice(0, 12);
+    };
+
+    const closeDropdown = (closeMobileBar = false) => {
+      tutorSearchDropdown.hidden = true;
+      tutorNavSearch.setAttribute("aria-expanded", "false");
+      activeOptIdx = -1;
+      if (closeMobileBar && navSearchWrap && navSearchWrap.classList.contains("is-open")) {
+        navSearchWrap.classList.remove("is-open");
+        if (tutorSearchToggleBtn) tutorSearchToggleBtn.setAttribute("aria-expanded", "false");
+      }
+    };
+
+    const setActiveOption = (idx) => {
+      const opts = Array.from(tutorSearchDropdown.querySelectorAll(".tutor-search-item"));
+      if (!opts.length) {
+        activeOptIdx = -1;
+        return;
+      }
+      activeOptIdx = ((idx % opts.length) + opts.length) % opts.length;
+      opts.forEach((el, i) => {
+        el.classList.toggle("is-active-opt", i === activeOptIdx);
+        if (i === activeOptIdx) el.scrollIntoView({ block: "nearest" });
+      });
+    };
+
+    const renderSearchResults = (rawQuery) => {
+      if (tutorSearchClear) tutorSearchClear.hidden = !rawQuery;
+      tutorSearchDropdown.hidden = false;
+      tutorNavSearch.setAttribute("aria-expanded", "true");
+      activeOptIdx = -1;
+
+      if (loadingDir) {
+        tutorSearchDropdown.innerHTML = `<p class="tutor-search-status">Loading notes list…</p>`;
+        return;
+      }
+
+      const matches = getMatches(rawQuery);
+      if (!matches.length) {
+        tutorSearchDropdown.innerHTML = `<p class="tutor-search-status">${
+          directoryLoaded
+            ? `No notes matched "${escapeHtml(String(rawQuery || "").trim())}".`
+            : "Could not load notes list right now."
+        }</p>`;
+        return;
+      }
+
+      tutorSearchDropdown.innerHTML = matches
+        .map((item) => {
+          const isCurrent = item.fileId && item.fileId === fileId;
+          const metaText = [item.context, item.format, item.size].filter(Boolean).join(" · ");
+          const rightBadge = isCurrent
+            ? `<span class="tutor-search-item-badge">Open</span>`
+            : !item.isTeachable
+              ? `<span class="tutor-search-item-badge">Drive ↗</span>`
+              : "";
+          const targetAttr = item.isTeachable
+            ? ""
+            : ` target="_blank" rel="noopener noreferrer nofollow"`;
+
+          return `
+            <a
+              href="${escapeHtml(item.href)}"
+              class="tutor-search-item${isCurrent ? " is-current" : ""}"
+              role="option"
+              aria-selected="false"${targetAttr}
+            >
+              <span class="file-type-badge ${getBadgeClass(item.format)}" aria-hidden="true">${escapeHtml(item.format.slice(0, 4))}</span>
+              <span class="tutor-search-item-info">
+                <span class="tutor-search-item-title">${highlightMatches(item.title, rawQuery)}</span>
+                <span class="tutor-search-item-meta">${escapeHtml(metaText)}</span>
+              </span>
+              ${rightBadge}
+            </a>
+          `;
+        })
+        .join("");
+    };
+
+    tutorNavSearch.addEventListener("focus", () => {
+      loadIndexFromCacheOrApi().then(() => renderSearchResults(tutorNavSearch.value));
+      renderSearchResults(tutorNavSearch.value);
+    });
+
+    tutorNavSearch.addEventListener("input", () => {
+      if (!directoryLoaded) loadIndexFromCacheOrApi();
+      renderSearchResults(tutorNavSearch.value);
+    });
+
+    tutorNavSearch.addEventListener("keydown", (event) => {
+      if (event.key === "ArrowDown") {
+        event.preventDefault();
+        setActiveOption(activeOptIdx + 1);
+      } else if (event.key === "ArrowUp") {
+        event.preventDefault();
+        setActiveOption(activeOptIdx - 1);
+      } else if (event.key === "Enter") {
+        const opts = tutorSearchDropdown.querySelectorAll(".tutor-search-item");
+        if (opts.length > 0) {
+          event.preventDefault();
+          const chosen = activeOptIdx >= 0 ? opts[activeOptIdx] : opts[0];
+          if (chosen && chosen.href) {
+            if (chosen.target === "_blank") {
+              window.open(chosen.href, "_blank", "noopener,noreferrer");
+            } else {
+              window.location.href = chosen.href;
+            }
+          }
+        }
+      } else if (event.key === "Escape") {
+        closeDropdown(true);
+        tutorNavSearch.blur();
+      }
+    });
+
+    if (tutorSearchClear) {
+      tutorSearchClear.addEventListener("click", () => {
+        tutorNavSearch.value = "";
+        tutorNavSearch.focus();
+        renderSearchResults("");
+      });
+    }
+
+    if (tutorSearchToggleBtn && navSearchWrap) {
+      tutorSearchToggleBtn.addEventListener("click", (event) => {
+        event.stopPropagation();
+        const willOpen = !navSearchWrap.classList.contains("is-open");
+        navSearchWrap.classList.toggle("is-open", willOpen);
+        tutorSearchToggleBtn.setAttribute("aria-expanded", String(willOpen));
+        if (willOpen) {
+          loadIndexFromCacheOrApi();
+          setTimeout(() => tutorNavSearch.focus(), 40);
+          renderSearchResults(tutorNavSearch.value);
+        } else {
+          closeDropdown(false);
+        }
+      });
+    }
+
+    document.addEventListener("click", (event) => {
+      if (
+        navSearchWrap &&
+        !navSearchWrap.contains(event.target) &&
+        !(tutorSearchToggleBtn && tutorSearchToggleBtn.contains(event.target))
+      ) {
+        closeDropdown(true);
+      }
+    });
+
+    document.addEventListener("keydown", (event) => {
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
+        event.preventDefault();
+        if (navSearchWrap && window.matchMedia("(max-width: 860px)").matches) {
+          navSearchWrap.classList.add("is-open");
+          if (tutorSearchToggleBtn) tutorSearchToggleBtn.setAttribute("aria-expanded", "true");
+        }
+        loadIndexFromCacheOrApi();
+        tutorNavSearch.focus();
+        tutorNavSearch.select();
+      }
+    });
+  }
 })();

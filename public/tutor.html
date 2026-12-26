@@ -49,7 +49,40 @@
       </div>
     </div>
 
+    <!-- Navbar Quick-Jump Search (Desktop inline, Mobile toggled bar) -->
+    <div id="navSearchWrap" class="tutor-search-wrap" role="search">
+      <div class="tutor-search-field">
+        <svg class="tutor-search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="11" cy="11" r="8"></circle>
+          <path d="m21 21-4.3-4.3"></path>
+        </svg>
+        <input
+          type="search"
+          id="tutorNavSearch"
+          class="tutor-search-input"
+          placeholder="Jump to another note… (Ctrl+K)"
+          autocomplete="off"
+          aria-label="Search and jump to another note"
+          aria-expanded="false"
+          aria-controls="tutorSearchDropdown"
+        />
+        <button type="button" id="tutorSearchClear" class="tutor-search-clear" aria-label="Clear search" hidden>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M18 6 6 18"></path>
+            <path d="m6 6 12 12"></path>
+          </svg>
+        </button>
+      </div>
+      <div id="tutorSearchDropdown" class="tutor-search-dropdown" role="listbox" aria-label="Matching notes" hidden></div>
+    </div>
+
     <div class="tutor-header-right">
+      <button type="button" id="tutorSearchToggleBtn" class="icon-btn tutor-search-toggle" aria-label="Search notes" aria-expanded="false" title="Search notes">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="11" cy="11" r="8"></circle>
+          <path d="m21 21-4.3-4.3"></path>
+        </svg>
+      </button>
       <button type="button" id="themeToggleBtn" class="icon-btn" aria-label="Toggle dark or light theme" title="Toggle theme">
         <svg class="icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path>
