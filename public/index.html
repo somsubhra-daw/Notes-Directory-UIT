@@ -16,6 +16,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <meta name="referrer" content="no-referrer" />
+  <meta name="robots" content="noai, noimageai" />
   <meta name="color-scheme" content="light dark" />
   <meta name="theme-color" media="(prefers-color-scheme: light)" content="#fafafa" />
   <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#050505" />
@@ -339,7 +340,13 @@
       <p class="footer-disclaimer">
         Disclaimer: This is not an official website, nor is it officially maintained by University Institute of Technology, Burdwan University (UIT BU).
       </p>
+      <p class="footer-legal">
+        By using this website, you automatically accept our
+        <a href="privacy.html">Privacy Policy</a> and
+        <a href="terms.html">Terms &amp; Conditions</a>.
+      </p>
       <p>&copy; 2026 Roll No 56 — Everything is copyrighted to Roll No 56.</p>
+      <a href="/api/trap" class="hp-link" rel="nofollow" tabindex="-1" aria-hidden="true">archive</a>
     </div>
   </footer>
 
@@ -547,27 +554,26 @@
     </div>
   </div>
 
-  <!-- Install as Web App Popup -->
-  <aside id="installBanner" class="install-banner" aria-label="Install app" hidden>
-    <div class="install-banner-left">
-      <span class="install-logo-wrap" aria-hidden="true">
-        <img src="Logo_of_UIT.png" alt="" class="logo-img" />
-      </span>
-      <div class="install-text">
-        <p class="install-title">Install as Web App</p>
-        <p class="install-desc" id="installDesc">Get quick 1-tap access to notes &amp; PYQs.</p>
-      </div>
-    </div>
-    <div class="install-actions">
-      <button type="button" id="installAppBtn" class="install-btn">Install</button>
-      <button type="button" id="dismissInstallBtn" class="modal-close-btn install-close-btn" aria-label="Dismiss install prompt">
+  <!-- Install as Web App Pop Card -->
+  <div id="installBanner" class="install-pop-backdrop" role="dialog" aria-modal="true" aria-labelledby="installTitle" hidden>
+    <div class="install-pop-card">
+      <button type="button" id="dismissInstallBtn" class="modal-close-btn install-pop-close" aria-label="Close install prompt">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <path d="M18 6 6 18"></path>
           <path d="m6 6 12 12"></path>
         </svg>
       </button>
+      <span class="install-pop-logo" aria-hidden="true">
+        <img src="Logo_of_UIT.png" alt="" class="logo-img" />
+      </span>
+      <h2 id="installTitle" class="install-pop-title">Install as Web App</h2>
+      <p class="install-pop-desc" id="installDesc">Get quick 1-tap access to notes, PYQs &amp; AI Tutor right from your home screen.</p>
+      <div class="install-pop-actions">
+        <button type="button" id="installAppBtn" class="install-btn install-pop-primary">Install Now</button>
+        <button type="button" id="laterInstallBtn" class="secondary-btn install-pop-secondary">Not now</button>
+      </div>
     </div>
-  </aside>
+  </div>
 
   <!-- Subtle Floating WhatsApp Maintainer Button -->
   <a

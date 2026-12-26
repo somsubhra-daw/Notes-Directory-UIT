@@ -113,6 +113,7 @@
   const installDesc = document.getElementById("installDesc");
   const installAppBtn = document.getElementById("installAppBtn");
   const dismissInstallBtn = document.getElementById("dismissInstallBtn");
+  const laterInstallBtn = document.getElementById("laterInstallBtn");
 
   const SHARE_MESSAGE =
     "Stop begging the group chat for PDFs before exams 😅\nAll University Institute of Technology · Burdwan University CSE Notes & PYQs in one clean, searchable place — made with ❤️ by Roll No 56!";
@@ -129,9 +130,15 @@
     type: "all", // "all" | "notes" | "pyqs"
     collapsed: new Set(),
     loading: false,
+    syncing: false,
     error: "",
     isLiveMode: !isFileProtocol,
   };
+
+  const DIR_CACHE_STORAGE_KEY = `uit_notes_dir_cache_v1_${department.toUpperCase()}`;
+  const TAB_REVALIDATE_MS = 5 * 60 * 1000;
+  let lastDirFetchAt = 0;
+  let lastDirSignature = "";
 
   let toastTimer = null;
   let uploadQueue = []; // array of { id, rawFile, ext, fileName, mimeType, blob, previewUrl, isImage, statsText, note, status, errorMsg, progress, loadedBytes, speedText }
@@ -923,13 +930,16 @@
           ? `Showing ${totalItems} ${totalItems === 1 ? "result" : "results"}`
           : "Showing matching recent files";
     } else if (state.isLiveMode && state.updatedAt) {
-      resultsStatus.textContent = formatSyncedStatus();
+      resultsStatus.innerHTML = formatSyncedStatus();
     } else {
       resultsStatus.textContent = "";
     }
   }
 
   function formatSyncedStatus() {
+    if (state.syncing) {
+      return `<span class="sync-dot" aria-hidden="true"></span>Syncing…`;
+    }
     try {
       const dt = new Date(state.updatedAt);
       const time = dt.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
@@ -1045,10 +1055,101 @@
     });
   }
 
-  async function loadDirectory({ forceRefresh = false } = {}) {
-    state.loading = true;
-    state.error = "";
-    render();
+  function computeDirectorySignature(payload) {
+    try {
+      return JSON.stringify({
+        semesters: payload.semesters || [],
+        recentlyUploaded: payload.recentlyUploaded || [],
+        syllabus: payload.syllabus || [],
+        contributors: payload.contributors || [],
+        storageBytes: payload.storageBytes ?? null,
+      });
+    } catch {
+      return "";
+    }
+  }
+
+  function readLocalDirectoryCache() {
+    try {
+      const raw = localStorage.getItem(DIR_CACHE_STORAGE_KEY);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw);
+      if (!parsed || typeof parsed !== "object" || !parsed.payload) return null;
+      return parsed;
+    } catch {
+      return null;
+    }
+  }
+
+  function writeLocalDirectoryCache(payload, sig) {
+    try {
+      localStorage.setItem(
+        DIR_CACHE_STORAGE_KEY,
+        JSON.stringify({
+          payload,
+          cachedAt: Date.now(),
+          sig: sig || computeDirectorySignature(payload),
+        })
+      );
+    } catch {
+      // Ignore storage quota / private mode errors
+    }
+  }
+
+  function applyDirectoryPayload(payload) {
+    state.semesters = normalizeSemesters(payload.semesters || []);
+    state.recentlyUploaded = Array.isArray(payload.recentlyUploaded) ? payload.recentlyUploaded : [];
+    state.syllabus = Array.isArray(payload.syllabus) ? payload.syllabus : [];
+    state.contributors = Array.isArray(payload.contributors) ? payload.contributors : [];
+    state.storageBytes =
+      typeof payload.storageBytes === "number" && Number.isFinite(payload.storageBytes)
+        ? payload.storageBytes
+        : null;
+    state.updatedAt = payload.updatedAt || new Date().toISOString();
+  }
+
+  function persistCurrentStateToCache() {
+    const snapshot = {
+      department,
+      updatedAt: state.updatedAt || new Date().toISOString(),
+      storageBytes: state.storageBytes,
+      semesters: state.semesters,
+      recentlyUploaded: state.recentlyUploaded,
+      syllabus: state.syllabus,
+      contributors: state.contributors,
+    };
+    lastDirSignature = computeDirectorySignature(snapshot);
+    writeLocalDirectoryCache(snapshot, lastDirSignature);
+  }
+
+  async function loadDirectory({ forceRefresh = false, silent = false } = {}) {
+    // Tier 0: Render instantly from localStorage on initial load (zero skeleton flash!)
+    let hadCachedData = false;
+    if (!forceRefresh && !silent) {
+      const cached = readLocalDirectoryCache();
+      if (cached && cached.payload) {
+        hadCachedData = true;
+        lastDirSignature = cached.sig || computeDirectorySignature(cached.payload);
+        applyDirectoryPayload(cached.payload);
+        state.loading = false;
+        state.syncing = true;
+        state.error = "";
+        renderQuickNav(state.semesters);
+        render();
+      }
+    }
+
+    if (!hadCachedData && !silent) {
+      state.loading = true;
+      state.syncing = false;
+      state.error = "";
+      render();
+    } else {
+      state.syncing = true;
+      if (state.isLiveMode && state.updatedAt && resultsStatus && !state.query.trim()) {
+        resultsStatus.innerHTML = formatSyncedStatus();
+      }
+    }
 
     try {
       const url = new URL(apiEndpoint, window.location.origin);
@@ -1075,31 +1176,60 @@
         throw new Error(payload && payload.error ? payload.error : "Invalid directory response.");
       }
 
-      state.semesters = normalizeSemesters(payload.semesters || []);
-      state.recentlyUploaded = Array.isArray(payload.recentlyUploaded) ? payload.recentlyUploaded : [];
-      state.syllabus = Array.isArray(payload.syllabus) ? payload.syllabus : [];
-      state.contributors = Array.isArray(payload.contributors) ? payload.contributors : [];
-      state.storageBytes =
-        typeof payload.storageBytes === "number" && Number.isFinite(payload.storageBytes)
-          ? payload.storageBytes
-          : null;
-      state.updatedAt = payload.updatedAt || new Date().toISOString();
+      lastDirFetchAt = Date.now();
+      const newSig = computeDirectorySignature(payload);
+      const changed = !hadCachedData || newSig !== lastDirSignature;
+
       state.loading = false;
+      state.syncing = false;
       state.error = "";
 
-      renderQuickNav(state.semesters);
-      render();
+      if (changed || forceRefresh) {
+        lastDirSignature = newSig;
+        applyDirectoryPayload(payload);
+        writeLocalDirectoryCache(payload, newSig);
+        renderQuickNav(state.semesters);
+        render();
+      } else {
+        // Nothing changed in Drive — update timestamp silently (zero DOM redraw, zero toast!)
+        state.updatedAt = payload.updatedAt || state.updatedAt;
+        if (resultsStatus && !state.query.trim() && state.type === "all") {
+          resultsStatus.innerHTML = formatSyncedStatus();
+        }
+      }
 
+      // Only show toast on explicit manual Refresh button click
       if (forceRefresh) {
         showToast("Directory refreshed.");
       }
     } catch (err) {
       state.loading = false;
+      state.syncing = false;
+      if (hadCachedData || silent || state.semesters.length > 0) {
+        // Keep cached directory displayed smoothly offline
+        if (resultsStatus && !state.query.trim()) {
+          resultsStatus.textContent = "Cached · offline";
+        }
+        return;
+      }
       state.error = err && err.message ? err.message : "Unable to load notes right now.";
       renderQuickNav([]);
       render();
     }
   }
+
+  // Quietly re-check directory when returning to an open tab after > 5 min
+  document.addEventListener("visibilitychange", () => {
+    if (
+      document.visibilityState === "visible" &&
+      state.isLiveMode &&
+      !state.loading &&
+      !state.syncing &&
+      Date.now() - lastDirFetchAt > TAB_REVALIDATE_MS
+    ) {
+      loadDirectory({ silent: true });
+    }
+  });
 
   /* ==========================================================================
      Upload & Smart Readable Compression System
@@ -1867,6 +1997,7 @@
 
     if (uploadedCount > 0) {
       state.updatedAt = new Date().toISOString();
+      persistCurrentStateToCache();
       render();
     }
 
@@ -2044,13 +2175,39 @@
 
   let deferredInstallPrompt = null;
   const INSTALL_DISMISS_KEY = "uit_bu_install_dismissed_at";
-  const DISMISS_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
+  const INSTALL_DONE_KEY = "uit_bu_app_installed";
+  const DISMISS_DAYS_MS = 14 * 24 * 60 * 60 * 1000; // Wait 14 days before asking again
 
-  function isStandaloneMode() {
-    return (
+  function isAlreadyInstalled() {
+    if (
       (window.matchMedia && window.matchMedia("(display-mode: standalone)").matches) ||
       window.navigator.standalone === true
-    );
+    ) {
+      return true;
+    }
+    try {
+      return localStorage.getItem(INSTALL_DONE_KEY) === "1";
+    } catch {
+      return false;
+    }
+  }
+
+  function markAppInstalled() {
+    try {
+      localStorage.setItem(INSTALL_DONE_KEY, "1");
+    } catch {
+      // Ignore storage errors
+    }
+    if (installBanner) installBanner.hidden = true;
+  }
+
+  function dismissInstallPrompt() {
+    if (installBanner) installBanner.hidden = true;
+    try {
+      localStorage.setItem(INSTALL_DISMISS_KEY, String(Date.now()));
+    } catch {
+      // Ignore storage errors
+    }
   }
 
   function wasInstallRecentlyDismissed() {
@@ -2076,77 +2233,78 @@
   }
 
   function showInstallBanner() {
-    if (isStandaloneMode() || wasInstallRecentlyDismissed()) return;
+    if (isAlreadyInstalled() || wasInstallRecentlyDismissed()) return;
     if (deferredInstallPrompt) {
-      installDesc.textContent = "Install for quick 1-tap access to notes & PYQs.";
+      installDesc.textContent = "Get quick 1-tap access to notes, PYQs & AI Tutor right from your home screen.";
       installAppBtn.hidden = false;
     } else {
-      installDesc.textContent = "Get quick 1-tap access from your home screen.";
+      installDesc.textContent = getManualInstallHint();
       installAppBtn.hidden = false;
     }
     installBanner.hidden = false;
   }
 
   function initPwaInstall() {
-    if (isStandaloneMode()) return;
-
     if (!isFileProtocol && "serviceWorker" in navigator) {
       navigator.serviceWorker.register("/sw.js").catch(() => {});
     }
 
+    if (isAlreadyInstalled()) return;
+
     window.addEventListener("beforeinstallprompt", (event) => {
       event.preventDefault();
       deferredInstallPrompt = event;
-      // Even if the user already saw the fallback hint earlier in this session,
-      // restore the live native Install button the instant the browser enables it.
-      installDesc.textContent = "Install for quick 1-tap access to notes & PYQs.";
+      installDesc.textContent = "Get quick 1-tap access to notes, PYQs & AI Tutor right from your home screen.";
       installAppBtn.hidden = false;
-      if (!wasInstallRecentlyDismissed()) {
-        installBanner.hidden = false;
-      }
     });
 
     window.addEventListener("appinstalled", () => {
       deferredInstallPrompt = null;
-      installBanner.hidden = true;
+      markAppInstalled();
       showToast("App installed! Open it anytime from your home screen.");
     });
 
-    // Show the install popup after a short delay even if the browser delays
-    // or does not emit beforeinstallprompt (iOS Safari, Firefox, Brave, Incognito, etc.)
+    // Polite 4.5s delay so users can browse first without being interrupted immediately
     if (!wasInstallRecentlyDismissed()) {
       setTimeout(() => {
         showInstallBanner();
-      }, 1200);
+      }, 4500);
     }
   }
 
-  installAppBtn.addEventListener("click", async () => {
-    if (deferredInstallPrompt) {
-      deferredInstallPrompt.prompt();
-      try {
-        const choice = await deferredInstallPrompt.userChoice;
-        if (choice && choice.outcome === "accepted") {
-          installBanner.hidden = true;
+  if (installAppBtn) {
+    installAppBtn.addEventListener("click", async () => {
+      if (deferredInstallPrompt) {
+        deferredInstallPrompt.prompt();
+        try {
+          const choice = await deferredInstallPrompt.userChoice;
+          if (choice && choice.outcome === "accepted") {
+            markAppInstalled();
+          } else {
+            dismissInstallPrompt();
+          }
+        } catch {
+          dismissInstallPrompt();
         }
-      } catch {
-        // Ignore prompt errors
+        deferredInstallPrompt = null;
+        return;
       }
-      deferredInstallPrompt = null;
-      return;
-    }
 
-    // Helpful fallback when browser doesn't expose a programmatic install prompt
-    installDesc.textContent = getManualInstallHint();
-    installAppBtn.hidden = true;
-  });
+      dismissInstallPrompt();
+      showToast(getManualInstallHint());
+    });
+  }
 
-  dismissInstallBtn.addEventListener("click", () => {
-    installBanner.hidden = true;
-    try {
-      localStorage.setItem(INSTALL_DISMISS_KEY, String(Date.now()));
-    } catch {
-      // Ignore storage errors
+  if (dismissInstallBtn) dismissInstallBtn.addEventListener("click", dismissInstallPrompt);
+  if (laterInstallBtn) laterInstallBtn.addEventListener("click", dismissInstallPrompt);
+  if (installBanner) {
+    installBanner.addEventListener("click", (event) => {
+      if (event.target === installBanner) dismissInstallPrompt();
+    });
+  }
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && installBanner && !installBanner.hidden) {
+      dismissInstallPrompt();
     }
   });
 

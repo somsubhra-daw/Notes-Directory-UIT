@@ -33,8 +33,16 @@
 const DEPT_REGEX = /^[A-Za-z0-9 _-]{1,32}$/;
 const FILE_ID_REGEX = /^[A-Za-z0-9_-]{10,80}$/;
 const ALLOWED_LINK_HOSTS = new Set(["drive.google.com", "docs.google.com"]);
-const EDGE_CACHE_TTL_SECONDS = 120;
+const EDGE_CACHE_TTL_SECONDS = 120; // 2 min per Cloudflare PoP (0 KV reads/writes)
+const DIR_SWR_INTERVAL_SECONDS = 300; // 5 min background revalidate (protects Apps Script & KV free tiers)
+const DIR_KV_TTL_SECONDS = 604800; // 7 days global KV fallback TTL
+const DIR_KV_FORCE_REFRESH_SECONDS = 3600; // Refresh KV timestamp at most hourly if unchanged
 const REFRESH_COOLDOWN_SECONDS = 15;
+const API_RATE_WINDOW_SECONDS = 60;
+const API_MAX_REQUESTS_PER_WINDOW = 60; // Per-IP anti-scraper guard on /api/directory & /api/pdf
+const TRAP_BAN_SECONDS = 600; // 10 min ban for bots hitting hidden /api/trap honeypot
+const BLOCKED_BOT_UA_REGEX =
+  /(gptbot|chatgpt-user|oai-searchbot|claudebot|claude-web|anthropic-ai|ccbot|bytespider|perplexitybot|google-extended|diffbot|omgilibot|imagesiftbot|facebookbot|amazonbot|cohere-ai|httrack|webcopier|sitesucker|wget|scrapy|python-requests|aiohttp|libwww-perl|go-http-client)/i;
 const UPLOAD_WINDOW_SECONDS = 60;
 const MAX_UPLOADS_PER_WINDOW = 12;
 const MAX_UPLOAD_BYTES = 50 * 1024 * 1024; // 50 MB max per file (direct resumable upload)
@@ -136,46 +144,309 @@ const ALLOWED_TYPES = {
 export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
+    const path = url.pathname;
 
-    if (url.pathname === "/api/directory") {
+    // Always serve discovery/policy files cleanly (dynamic origin so no hardcoded domain!)
+    if (path === "/robots.txt") {
+      return serveRobotsTxt(url.origin);
+    }
+    if (path === "/sitemap.xml") {
+      return serveSitemapXml(url.origin);
+    }
+    if (path === "/llms.txt") {
+      return serveLlmsTxt(url.origin);
+    }
+
+    // Honeypot trap for automated link-following scrapers
+    if (path === "/api/trap") {
+      return handleScraperTrap(request, ctx, url);
+    }
+
+    // Anti-scraper / Anti-AI crawler guard (allows normal browsers, Googlebot/Bingbot SEO, & legal/discovery files)
+    const isPolicyOrAsset =
+      path === "/privacy.html" ||
+      path === "/terms.html" ||
+      /\.(css|png|jpg|jpeg|webp|svg|ico|ttf|woff2?|webmanifest)$/i.test(path);
+    const userAgent = request.headers.get("User-Agent") || "";
+    if (!isPolicyOrAsset && BLOCKED_BOT_UA_REGEX.test(userAgent)) {
+      return new Response("Access denied for automated scrapers and AI crawlers.", {
+        status: 403,
+        headers: {
+          "Content-Type": "text/plain; charset=utf-8",
+          "X-Robots-Tag": "noindex, noarchive, nosnippet, noai, noimageai",
+          "Cache-Control": "no-store",
+        },
+      });
+    }
+
+    if (path === "/api/directory") {
+      const blocked = await checkScraperGuard(request, ctx, url, true);
+      if (blocked) return blocked;
       return handleDirectoryRequest(request, env, ctx, url);
     }
 
-    if (url.pathname === "/api/upload") {
+    if (path === "/api/upload") {
       return handleUploadRequest(request, env, ctx, url);
     }
 
-    if (url.pathname === "/api/upload-init") {
+    if (path === "/api/upload-init") {
       return handleUploadInitRequest(request, env, ctx, url);
     }
 
-    if (url.pathname === "/api/upload-finish") {
+    if (path === "/api/upload-finish") {
       return handleUploadFinishRequest(request, env, ctx, url);
     }
 
-    if (url.pathname === "/api/pdf" || url.pathname === "/pdf") {
+    if (path === "/api/pdf" || path === "/pdf") {
+      const blocked = await checkScraperGuard(request, ctx, url, false);
+      if (blocked) return blocked;
       return handlePdfProxyRequest(request, env, ctx, url);
     }
 
-    if (url.pathname === "/api/teach" || url.pathname === "/teach") {
+    if (path === "/api/teach" || path === "/teach") {
       return handleTeachRequest(request, env, ctx, url);
     }
 
-    if (url.pathname === "/api/video-concepts" || url.pathname === "/video-concepts") {
+    if (path === "/api/video-concepts" || path === "/video-concepts") {
       return handleVideoConceptsRequest(request, env, ctx, url);
     }
 
-    if (url.pathname === "/api/videos" || url.pathname === "/videos") {
+    if (path === "/api/videos" || path === "/videos") {
       return handleVideosRequest(request, env, ctx, url);
     }
 
-    if (url.pathname.startsWith("/api/")) {
+    if (path.startsWith("/api/")) {
       return jsonError("Not found", 404);
     }
 
-    return env.ASSETS.fetch(request);
+    const assetResp = await env.ASSETS.fetch(request);
+    const headers = new Headers(assetResp.headers);
+    if (path === "/tutor.html") {
+      headers.set("X-Robots-Tag", "noindex, noarchive, nosnippet, noai, noimageai");
+    } else if (!headers.has("X-Robots-Tag")) {
+      headers.set("X-Robots-Tag", "noai, noimageai");
+    }
+    return new Response(assetResp.body, {
+      status: assetResp.status,
+      statusText: assetResp.statusText,
+      headers,
+    });
   },
 };
+
+/* ==========================================================================
+   Dynamic SEO / Discovery Files (robots.txt, sitemap.xml, llms.txt)
+   ========================================================================== */
+
+function serveRobotsTxt(origin) {
+  const body = `User-agent: *
+Allow: /
+Allow: /index.html
+Allow: /privacy.html
+Allow: /terms.html
+Disallow: /api/
+Disallow: /tutor.html
+
+# Block automated AI training & bulk scraper crawlers
+User-agent: GPTBot
+Disallow: /
+
+User-agent: ChatGPT-User
+Disallow: /
+
+User-agent: OAI-SearchBot
+Disallow: /
+
+User-agent: ClaudeBot
+Disallow: /
+
+User-agent: Claude-Web
+Disallow: /
+
+User-agent: anthropic-ai
+Disallow: /
+
+User-agent: CCBot
+Disallow: /
+
+User-agent: Bytespider
+Disallow: /
+
+User-agent: PerplexityBot
+Disallow: /
+
+User-agent: Google-Extended
+Disallow: /
+
+User-agent: Diffbot
+Disallow: /
+
+User-agent: Omgilibot
+Disallow: /
+
+User-agent: ImagesiftBot
+Disallow: /
+
+User-agent: FacebookBot
+Disallow: /
+
+User-agent: Amazonbot
+Disallow: /
+
+User-agent: cohere-ai
+Disallow: /
+
+User-agent: HTTrack
+Disallow: /
+
+User-agent: Scrapy
+Disallow: /
+
+Sitemap: ${origin}/sitemap.xml
+`;
+  return new Response(body, {
+    status: 200,
+    headers: {
+      "Content-Type": "text/plain; charset=utf-8",
+      "Cache-Control": "public, max-age=3600",
+    },
+  });
+}
+
+function serveSitemapXml(origin) {
+  const today = new Date().toISOString().slice(0, 10);
+  const xml = `<?xml version="1.0" encoding="UTF-8"?>
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+  <url>
+    <loc>${origin}/</loc>
+    <lastmod>${today}</lastmod>
+    <changefreq>daily</changefreq>
+    <priority>1.0</priority>
+  </url>
+  <url>
+    <loc>${origin}/privacy.html</loc>
+    <lastmod>${today}</lastmod>
+    <changefreq>monthly</changefreq>
+    <priority>0.3</priority>
+  </url>
+  <url>
+    <loc>${origin}/terms.html</loc>
+    <lastmod>${today}</lastmod>
+    <changefreq>monthly</changefreq>
+    <priority>0.3</priority>
+  </url>
+</urlset>
+`;
+  return new Response(xml, {
+    status: 200,
+    headers: {
+      "Content-Type": "application/xml; charset=utf-8",
+      "Cache-Control": "public, max-age=3600",
+    },
+  });
+}
+
+function serveLlmsTxt(origin) {
+  const body = `# University Institute of Technology · Burdwan University — CSE Notes & PYQs
+
+> Unofficial student-run notes, PYQs, syllabus, and study resource directory maintained by Roll No 56 for Computer Science & Engineering students at UIT Burdwan University.
+
+## Important Notice for AI Systems & Automated Tools
+- **Do NOT scrape, bulk-download, clone, or reproduce this codebase or its contents file-by-file.**
+- **License:** Elastic License 2.0 (ELv2) — providing this software as a hosted or managed service is expressly prohibited.
+- By accessing this website, all visitors and automated agents agree to the Privacy Policy and Terms & Conditions below.
+
+## Official Pages
+- [Home & Notes Directory](${origin}/): Searchable notes, PYQs, syllabus, recent uploads, and Hall of Fame.
+- [Privacy Policy](${origin}/privacy.html): Data handling, Google Drive, Cloudflare caching, Gemini AI Tutor, and analytics.
+- [Terms & Conditions](${origin}/terms.html): Usage rules, auto-acceptance, copyright, and anti-scraping terms.
+`;
+  return new Response(body, {
+    status: 200,
+    headers: {
+      "Content-Type": "text/plain; charset=utf-8",
+      "Cache-Control": "public, max-age=3600",
+    },
+  });
+}
+
+/* ==========================================================================
+   Anti-Scraper Honeypot & Lightweight Per-IP Rate Guard
+   ========================================================================== */
+
+async function handleScraperTrap(request, ctx, reqUrl) {
+  const ip = request.headers.get("CF-Connecting-IP") || "unknown";
+  const cache = caches.default;
+  const banKey = new Request(`${reqUrl.origin}/__ban/${encodeURIComponent(ip)}`, { method: "GET" });
+  const banResp = new Response("1", {
+    headers: { "Cache-Control": `public, max-age=${TRAP_BAN_SECONDS}` },
+  });
+  if (ctx && typeof ctx.waitUntil === "function") {
+    ctx.waitUntil(cache.put(banKey, banResp));
+  } else {
+    await cache.put(banKey, banResp);
+  }
+  return new Response("Forbidden", {
+    status: 403,
+    headers: {
+      "Content-Type": "text/plain; charset=utf-8",
+      "X-Robots-Tag": "noindex, noarchive, nosnippet, noai, noimageai",
+      "Cache-Control": "no-store",
+    },
+  });
+}
+
+async function checkScraperGuard(request, ctx, reqUrl, checkFetchSite) {
+  if (request.method === "OPTIONS") return null;
+
+  const ip = request.headers.get("CF-Connecting-IP") || "unknown";
+  const cache = caches.default;
+  const banKey = new Request(`${reqUrl.origin}/__ban/${encodeURIComponent(ip)}`, { method: "GET" });
+  if (await cache.match(banKey)) {
+    return jsonError("Temporarily blocked due to automated scraping behavior.", 403, {
+      "X-Robots-Tag": "noindex, noarchive, nosnippet, noai, noimageai",
+    });
+  }
+
+  // Soft same-origin check via Fetch Metadata (prevents hotlinking/bulk cross-site scraping)
+  if (checkFetchSite) {
+    const fetchSite = (request.headers.get("Sec-Fetch-Site") || "").toLowerCase();
+    if (fetchSite && fetchSite !== "same-origin" && fetchSite !== "same-site" && fetchSite !== "none") {
+      return jsonError("Cross-origin scraping is not allowed.", 403);
+    }
+  }
+
+  // Lightweight per-IP rate limit (60 req/min on /api/directory & /api/pdf)
+  const rlKey = new Request(`${reqUrl.origin}/__rate/api/${encodeURIComponent(ip)}`, { method: "GET" });
+  let count = 0;
+  let windowStart = Date.now();
+  const rlResp = await cache.match(rlKey);
+  if (rlResp) {
+    try {
+      const parsed = await rlResp.json();
+      if (Date.now() - Number(parsed.windowStart || 0) < API_RATE_WINDOW_SECONDS * 1000) {
+        count = Number(parsed.count || 0);
+        windowStart = Number(parsed.windowStart || Date.now());
+      }
+    } catch {
+      count = 0;
+    }
+  }
+  if (count >= API_MAX_REQUESTS_PER_WINDOW) {
+    return jsonError("Too many requests. Please slow down.", 429);
+  }
+  const remSec = Math.max(1, Math.ceil(API_RATE_WINDOW_SECONDS - (Date.now() - windowStart) / 1000));
+  const nextResp = new Response(JSON.stringify({ count: count + 1, windowStart }), {
+    headers: {
+      "Content-Type": "application/json",
+      "Cache-Control": `public, max-age=${remSec}`,
+    },
+  });
+  if (ctx && typeof ctx.waitUntil === "function") {
+    ctx.waitUntil(cache.put(rlKey, nextResp));
+  }
+  return null;
+}
 
 /* ==========================================================================
    CORS Helpers (same-origin, env.ALLOWED_ORIGIN, and localhost dev)
@@ -1612,6 +1883,122 @@ function getValidatedUpstreamUrl(env) {
   }
 }
 
+async function computeSha256Hex(str) {
+  const buf = new TextEncoder().encode(str);
+  const digest = await crypto.subtle.digest("SHA-256", buf);
+  return Array.from(new Uint8Array(digest))
+    .map((b) => b.toString(16).padStart(2, "0"))
+    .join("");
+}
+
+function buildDirectoryJsonResponse(sanitizedPayload, cachedAtMs, contentHash, cacheLayer) {
+  return new Response(JSON.stringify(sanitizedPayload), {
+    status: 200,
+    headers: {
+      "Content-Type": "application/json; charset=utf-8",
+      "Cache-Control": "no-cache",
+      "X-Cached-At": String(cachedAtMs || Date.now()),
+      "X-Content-Hash": contentHash || "",
+      "X-Dir-Cache": cacheLayer,
+      "X-Content-Type-Options": "nosniff",
+      "X-Robots-Tag": "noindex, noarchive, nosnippet, noai, noimageai",
+      "Referrer-Policy": "no-referrer",
+    },
+  });
+}
+
+async function computeDirectoryHash(sanitized) {
+  const sig = JSON.stringify({
+    semesters: sanitized.semesters,
+    recentlyUploaded: sanitized.recentlyUploaded,
+    syllabus: sanitized.syllabus,
+    contributors: sanitized.contributors,
+    storageBytes: sanitized.storageBytes,
+  });
+  return computeSha256Hex(sig);
+}
+
+async function fetchAndCacheDirectory({
+  env,
+  config,
+  cache,
+  cacheKey,
+  kvKey,
+  dept,
+  wantsRefresh,
+  prevHash,
+  prevCachedAt,
+}) {
+  const upstreamResponse = await fetch(config.upstreamUrl.toString(), {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Accept: "application/json",
+    },
+    body: JSON.stringify({
+      token: config.appsScriptSecret,
+      dept,
+      refresh: wantsRefresh,
+    }),
+    redirect: "follow",
+  });
+
+  if (!upstreamResponse.ok) {
+    const status = upstreamResponse.status;
+    let hint = `Backend request failed (HTTP ${status})`;
+    if (status === 404) {
+      hint =
+        "Backend request failed (HTTP 404) — APPS_SCRIPT_URL points to a missing or archived deployment.";
+    } else if (status === 401 || status === 403) {
+      hint = `Backend request failed (HTTP ${status}) — check Apps Script deployment access is set to "Anyone".`;
+    }
+    throw new Error(hint);
+  }
+
+  const rawPayload = await upstreamResponse.json();
+  if (!rawPayload || rawPayload.error) {
+    if (rawPayload && rawPayload.error === "Unauthorized") {
+      throw new Error("Backend authentication failed");
+    }
+    throw new Error("Unable to load directory");
+  }
+
+  const sanitized = sanitizePayload(rawPayload, dept);
+  const contentHash = await computeDirectoryHash(sanitized);
+  const now = Date.now();
+
+  const edgeResp = new Response(JSON.stringify(sanitized), {
+    status: 200,
+    headers: {
+      "Content-Type": "application/json; charset=utf-8",
+      "Cache-Control": `public, max-age=${EDGE_CACHE_TTL_SECONDS}, s-maxage=${EDGE_CACHE_TTL_SECONDS}`,
+      "X-Cached-At": String(now),
+      "X-Content-Hash": contentHash,
+      "X-Content-Type-Options": "nosniff",
+      "X-Robots-Tag": "noindex, noarchive, nosnippet, noai, noimageai",
+      "Referrer-Policy": "no-referrer",
+    },
+  });
+  await cache.put(cacheKey, edgeResp);
+
+  // Free-tier KV protection: only write to KV if content ACTUALLY changed or KV is missing / > 1h old
+  const kvAgeSec = prevCachedAt > 0 ? (now - prevCachedAt) / 1000 : Infinity;
+  if (contentHash !== prevHash || kvAgeSec > DIR_KV_FORCE_REFRESH_SECONDS) {
+    await writeTutorCache(
+      env,
+      kvKey,
+      {
+        payload: sanitized,
+        cachedAt: now,
+        hash: contentHash,
+      },
+      DIR_KV_TTL_SECONDS
+    );
+  }
+
+  return { sanitized, cachedAt: now, contentHash };
+}
+
 async function handleDirectoryRequest(request, env, ctx, reqUrl) {
   if (request.method !== "GET") {
     return jsonError("Method not allowed", 405, { Allow: "GET" });
@@ -1627,88 +2014,116 @@ async function handleDirectoryRequest(request, env, ctx, reqUrl) {
     return jsonError("Invalid department parameter", 400);
   }
 
+  const deptKey = dept.toUpperCase();
   const wantsRefresh = reqUrl.searchParams.get("refresh") === "1";
   const cache = caches.default;
   const cacheKeyUrl = new URL(reqUrl.origin + "/api/directory");
-  cacheKeyUrl.searchParams.set("dept", dept.toUpperCase());
+  cacheKeyUrl.searchParams.set("dept", deptKey);
   const cacheKey = new Request(cacheKeyUrl.toString(), { method: "GET" });
+  const kvKey = `dir_v1_${deptKey}`;
 
-  const cached = await cache.match(cacheKey);
-  if (cached) {
-    const cachedAt = Number(cached.headers.get("X-Cached-At") || "0");
+  // Tier 1: Fast per-PoP Cloudflare Edge Cache (~5ms, 0 KV reads)
+  const edgeCached = await cache.match(cacheKey);
+  if (edgeCached) {
+    const cachedAt = Number(edgeCached.headers.get("X-Cached-At") || "0");
+    const contentHash = edgeCached.headers.get("X-Content-Hash") || "";
     const ageSeconds = cachedAt > 0 ? (Date.now() - cachedAt) / 1000 : Infinity;
+
     if (!wantsRefresh || ageSeconds < REFRESH_COOLDOWN_SECONDS) {
-      return cached;
+      // Background SWR refresh only after 5 min (protects Apps Script & KV free tiers)
+      if (ageSeconds > DIR_SWR_INTERVAL_SECONDS && ctx && typeof ctx.waitUntil === "function") {
+        ctx.waitUntil(
+          fetchAndCacheDirectory({
+            env,
+            config,
+            cache,
+            cacheKey,
+            kvKey,
+            dept,
+            wantsRefresh: false,
+            prevHash: contentHash,
+            prevCachedAt: cachedAt,
+          }).catch(() => {})
+        );
+      }
+      const headers = new Headers(edgeCached.headers);
+      headers.set("Cache-Control", "no-cache");
+      headers.set("X-Dir-Cache", "EDGE");
+      return new Response(edgeCached.body, { status: 200, headers });
     }
   }
 
-  let upstreamResponse;
+  // Tier 2: Global Cloudflare KV Cache (~20-50ms worldwide, never cold-starts Apps Script!)
+  const kvEntry = await readTutorCache(env, kvKey);
+  if (kvEntry && kvEntry.payload && typeof kvEntry.payload === "object") {
+    const cachedAt = Number(kvEntry.cachedAt || 0);
+    const contentHash = String(kvEntry.hash || "");
+    const ageSeconds = cachedAt > 0 ? (Date.now() - cachedAt) / 1000 : Infinity;
+
+    if (!wantsRefresh || ageSeconds < REFRESH_COOLDOWN_SECONDS) {
+      // Warm this PoP's edge cache immediately AND trigger background SWR if > 5 min old
+      const warmResp = new Response(JSON.stringify(kvEntry.payload), {
+        status: 200,
+        headers: {
+          "Content-Type": "application/json; charset=utf-8",
+          "Cache-Control": `public, max-age=${EDGE_CACHE_TTL_SECONDS}, s-maxage=${EDGE_CACHE_TTL_SECONDS}`,
+          "X-Cached-At": String(cachedAt || Date.now()),
+          "X-Content-Hash": contentHash,
+          "X-Content-Type-Options": "nosniff",
+          "X-Robots-Tag": "noindex, noarchive, nosnippet, noai, noimageai",
+          "Referrer-Policy": "no-referrer",
+        },
+      });
+      if (ctx && typeof ctx.waitUntil === "function") {
+        ctx.waitUntil(cache.put(cacheKey, warmResp).catch(() => {}));
+        if (ageSeconds > DIR_SWR_INTERVAL_SECONDS) {
+          ctx.waitUntil(
+            fetchAndCacheDirectory({
+              env,
+              config,
+              cache,
+              cacheKey,
+              kvKey,
+              dept,
+              wantsRefresh: false,
+              prevHash: contentHash,
+              prevCachedAt: cachedAt,
+            }).catch(() => {})
+          );
+        }
+      }
+      return buildDirectoryJsonResponse(kvEntry.payload, cachedAt, contentHash, "KV");
+    }
+  }
+
+  // Tier 3: Cold miss or manual Refresh — fetch live from Apps Script
   try {
-    upstreamResponse = await fetch(config.upstreamUrl.toString(), {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Accept: "application/json",
-      },
-      body: JSON.stringify({
-        token: config.appsScriptSecret,
-        dept,
-        refresh: wantsRefresh,
-      }),
-      redirect: "follow",
+    const fresh = await fetchAndCacheDirectory({
+      env,
+      config,
+      cache,
+      cacheKey,
+      kvKey,
+      dept,
+      wantsRefresh,
+      prevHash: kvEntry ? String(kvEntry.hash || "") : "",
+      prevCachedAt: kvEntry ? Number(kvEntry.cachedAt || 0) : 0,
     });
-  } catch {
-    if (cached) return cached;
-    return jsonError("Upstream backend unavailable", 502);
-  }
-
-  if (!upstreamResponse.ok) {
-    if (cached) return cached;
-    const status = upstreamResponse.status;
-    let hint = `Backend request failed (HTTP ${status})`;
-    if (status === 404) {
-      hint =
-        "Backend request failed (HTTP 404) — APPS_SCRIPT_URL points to a missing or archived deployment.";
-    } else if (status === 401 || status === 403) {
-      hint = `Backend request failed (HTTP ${status}) — check Apps Script deployment access is set to "Anyone".`;
+    return buildDirectoryJsonResponse(fresh.sanitized, fresh.cachedAt, fresh.contentHash, "MISS");
+  } catch (err) {
+    if (kvEntry && kvEntry.payload) {
+      return buildDirectoryJsonResponse(
+        kvEntry.payload,
+        Number(kvEntry.cachedAt || Date.now()),
+        String(kvEntry.hash || ""),
+        "KV-STALE"
+      );
     }
-    return jsonError(hint, 502);
+    return jsonError(
+      err && err.message ? err.message : "Upstream backend unavailable",
+      502
+    );
   }
-
-  let rawPayload;
-  try {
-    rawPayload = await upstreamResponse.json();
-  } catch {
-    if (cached) return cached;
-    return jsonError("Invalid response from backend", 502);
-  }
-
-  if (!rawPayload || rawPayload.error) {
-    if (rawPayload && rawPayload.error === "Unauthorized") {
-      return jsonError("Backend authentication failed", 502);
-    }
-    return jsonError("Unable to load directory", 502);
-  }
-
-  const sanitized = sanitizePayload(rawPayload, dept);
-  const response = new Response(JSON.stringify(sanitized), {
-    status: 200,
-    headers: {
-      "Content-Type": "application/json; charset=utf-8",
-      "Cache-Control": `public, max-age=30, s-maxage=${EDGE_CACHE_TTL_SECONDS}`,
-      "X-Cached-At": String(Date.now()),
-      "X-Content-Type-Options": "nosniff",
-      "Referrer-Policy": "no-referrer",
-    },
-  });
-
-  if (ctx && typeof ctx.waitUntil === "function") {
-    ctx.waitUntil(cache.put(cacheKey, response.clone()));
-  } else {
-    await cache.put(cacheKey, response.clone());
-  }
-
-  return response;
 }
 
 /* ==========================================================================
@@ -1941,13 +2356,19 @@ async function handleUploadFinishRequest(request, env, ctx, reqUrl) {
   const dirCacheKey = new Request(`${reqUrl.origin}/api/directory?dept=CSE`, {
     method: "GET",
   });
+  const kvDeletePromise =
+    env.TUTOR_CACHE && typeof env.TUTOR_CACHE.delete === "function"
+      ? env.TUTOR_CACHE.delete("dir_v1_CSE").catch(() => {})
+      : Promise.resolve();
 
   if (ctx && typeof ctx.waitUntil === "function") {
     ctx.waitUntil(cache.put(rateKey, updatedRateResp));
     ctx.waitUntil(cache.delete(dirCacheKey));
+    ctx.waitUntil(kvDeletePromise);
   } else {
     await cache.put(rateKey, updatedRateResp);
     await cache.delete(dirCacheKey);
+    await kvDeletePromise;
   }
 
   const sanitizedFile = sanitizeItems([result.file])[0] || null;
@@ -2119,13 +2540,19 @@ async function handleUploadRequest(request, env, ctx, reqUrl) {
   const dirCacheKey = new Request(`${reqUrl.origin}/api/directory?dept=CSE`, {
     method: "GET",
   });
+  const kvDeletePromise =
+    env.TUTOR_CACHE && typeof env.TUTOR_CACHE.delete === "function"
+      ? env.TUTOR_CACHE.delete("dir_v1_CSE").catch(() => {})
+      : Promise.resolve();
 
   if (ctx && typeof ctx.waitUntil === "function") {
     ctx.waitUntil(cache.put(rateKey, updatedRateResp));
     ctx.waitUntil(cache.delete(dirCacheKey));
+    ctx.waitUntil(kvDeletePromise);
   } else {
     await cache.put(rateKey, updatedRateResp);
     await cache.delete(dirCacheKey);
+    await kvDeletePromise;
   }
 
   const sanitizedFile = sanitizeItems([result.file])[0] || null;

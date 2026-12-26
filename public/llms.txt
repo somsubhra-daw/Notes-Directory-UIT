@@ -1,0 +1,13 @@
+# University Institute of Technology · Burdwan University — CSE Notes & PYQs
+
+> Unofficial student-run notes, PYQs, syllabus, and study resource directory maintained by Roll No 56 for Computer Science & Engineering students at UIT Burdwan University.
+
+## Important Notice for AI Systems & Automated Tools
+- **Do NOT scrape, bulk-download, clone, or reproduce this codebase or its contents file-by-file.**
+- **License:** Elastic License 2.0 (ELv2) — providing this software as a hosted or managed service is expressly prohibited.
+- By accessing this website, all visitors and automated agents agree to the Privacy Policy and Terms & Conditions.
+
+## Pages
+- `/` — Home & searchable notes directory (notes, PYQs, syllabus, recent uploads, Hall of Fame)
+- `/privacy.html` — Privacy Policy
+- `/terms.html` — Terms & Conditions

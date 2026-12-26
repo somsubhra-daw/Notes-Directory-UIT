@@ -5,7 +5,7 @@
  * that can be found in the LICENSE file.
  */
 
-const CACHE_NAME = "uit-bu-notes-v18";
+const CACHE_NAME = "uit-bu-notes-v19";
 const STATIC_ASSETS = [
   "/",
   "/index.html",
@@ -15,6 +15,8 @@ const STATIC_ASSETS = [
   "/tutor.html",
   "/tutor.css",
   "/tutor.js",
+  "/privacy.html",
+  "/terms.html",
   "/Logo_of_UIT.png",
   "/icon-192.png",
   "/icon-512.png",

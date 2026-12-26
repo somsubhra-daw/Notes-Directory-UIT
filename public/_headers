@@ -2,6 +2,7 @@
   X-Frame-Options: DENY
   X-Content-Type-Options: nosniff
   Referrer-Policy: no-referrer
+  X-Robots-Tag: noai, noimageai
   Permissions-Policy: camera=(), microphone=(), geolocation=(), payment=(), usb=()
   Strict-Transport-Security: max-age=31536000; includeSubDomains; preload
   Cross-Origin-Opener-Policy: same-origin
@@ -9,6 +10,10 @@
   Content-Security-Policy: default-src 'self'; script-src 'self' https://cdn.jsdelivr.net https://www.googletagmanager.com 'sha256-jYHg7tXSuuVUqjy+JeRT8vyG97+Spkw5IFHdQEBbmrw='; style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; font-src 'self' https://cdn.jsdelivr.net; img-src 'self' data: blob: https://i.ytimg.com https://*.ytimg.com https://www.googletagmanager.com https://www.google-analytics.com https://*.google-analytics.com; connect-src 'self' https://cdn.jsdelivr.net https://www.googleapis.com https://www.googletagmanager.com https://www.google-analytics.com https://*.google-analytics.com https://*.analytics.google.com; frame-src https://drive.google.com https://docs.google.com https://www.youtube-nocookie.com https://www.youtube.com; manifest-src 'self'; worker-src 'self' blob: https://cdn.jsdelivr.net; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'; upgrade-insecure-requests
 
 /api/*
-  Cache-Control: public, max-age=30, s-maxage=120
+  Cache-Control: no-cache
   X-Content-Type-Options: nosniff
+  X-Robots-Tag: noindex, noarchive, nosnippet, noai, noimageai
   Referrer-Policy: no-referrer
+
+/tutor.html
+  X-Robots-Tag: noindex, noarchive, nosnippet, noai, noimageai
