@@ -4280,3 +4280,35 @@ a,
     width: auto;
   }
 }
+
+/* ---------- Share Modal Stacking Fix & Borderless Navbar Buttons ---------- */
+#shareModal {
+  z-index: 90;
+}
+
+.toast {
+  z-index: 100;
+}
+
+.site-header .icon-btn,
+.site-header .nav-dropdown-btn,
+.site-header .nav-portal-btn,
+.site-header .upload-btn,
+.tutor-header .icon-btn {
+  border: none !important;
+  box-shadow: none !important;
+}
+
+.site-header .nav-dropdown-btn,
+.site-header .nav-portal-btn {
+  background-color: transparent;
+}
+
+.site-header .nav-dropdown-btn:hover,
+.site-header .nav-dropdown-btn[aria-expanded="true"],
+.site-header .nav-portal-btn:hover,
+.site-header .icon-btn:hover,
+.tutor-header .icon-btn:hover {
+  background-color: var(--gold-soft);
+  color: var(--gold-text);
+}

@@ -34,7 +34,6 @@
   const tutorCacheUsageText = document.getElementById("tutorCacheUsageText");
   const tutorClearCacheBtn = document.getElementById("tutorClearCacheBtn");
   const downloadPdfLink = document.getElementById("downloadPdfLink");
-  const openDriveLink = document.getElementById("openDriveLink");
   const navSearchWrap = document.getElementById("navSearchWrap");
   const tutorNavSearch = document.getElementById("tutorNavSearch");
   const tutorSearchClear = document.getElementById("tutorSearchClear");
@@ -57,7 +56,6 @@
   const pdfLoadingText = document.getElementById("pdfLoadingText");
   const pdfError = document.getElementById("pdfError");
   const pdfErrorText = document.getElementById("pdfErrorText");
-  const pdfFallbackDriveLink = document.getElementById("pdfFallbackDriveLink");
   const pdfCanvas = document.getElementById("pdfCanvas");
 
   const tutorPageBadge = document.getElementById("tutorPageBadge");
@@ -349,14 +347,9 @@
       return;
     }
 
-    const driveViewUrl = `https://drive.google.com/file/d/${encodeURIComponent(fileId)}/view`;
     const driveDownloadUrl = `https://drive.google.com/uc?export=download&id=${encodeURIComponent(fileId)}`;
-    openDriveLink.href = driveViewUrl;
-    openDriveLink.hidden = false;
     downloadPdfLink.href = driveDownloadUrl;
     downloadPdfLink.hidden = false;
-    pdfFallbackDriveLink.href = driveViewUrl;
-    pdfFallbackDriveLink.hidden = false;
 
     if (!window.pdfjsLib) {
       setPdfError("PDF viewer library failed to load. Check your internet connection and refresh.");
@@ -1850,7 +1843,9 @@
           isTeachable,
           href: isTeachable
             ? `tutor.html?id=${encodeURIComponent(id)}&title=${encodeURIComponent(item.title || "Lecture Notes")}&format=${encodeURIComponent(fmt)}`
-            : url,
+            : id
+              ? `https://drive.google.com/uc?export=download&id=${encodeURIComponent(id)}`
+              : url,
         });
       };
 
@@ -1993,7 +1988,7 @@
           const rightBadge = isCurrent
             ? `<span class="tutor-search-item-badge">Open</span>`
             : !item.isTeachable
-              ? `<span class="tutor-search-item-badge">Drive ↗</span>`
+              ? `<span class="tutor-search-item-badge">Download</span>`
               : "";
           const targetAttr = item.isTeachable
             ? ""

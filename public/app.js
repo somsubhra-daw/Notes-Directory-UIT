@@ -120,7 +120,6 @@
   const previewModalMeta = document.getElementById("previewModalMeta");
   const previewTeachBtn = document.getElementById("previewTeachBtn");
   const previewDownloadBtn = document.getElementById("previewDownloadBtn");
-  const previewOpenBtn = document.getElementById("previewOpenBtn");
   const closePreviewBtn = document.getElementById("closePreviewBtn");
   const previewLoading = document.getElementById("previewLoading");
   const previewIframe = document.getElementById("previewIframe");
@@ -2140,7 +2139,6 @@
     previewFormatBadge.className = `file-type-badge ${getFileBadgeClass(fmt)}`;
     previewModalTitle.textContent = triggerEl.dataset.title || "Document Preview";
     previewModalMeta.textContent = triggerEl.dataset.meta || "";
-    previewOpenBtn.href = viewUrl || previewUrl;
 
     if (previewTeachBtn) {
       const teachUrl = triggerEl.dataset.teachUrl || "";
@@ -2376,9 +2374,14 @@
   }
 
   function closeShareModal() {
+    const returnToPreview = currentShareOverride && !previewModal.hidden && previewShareBtn;
     shareModal.hidden = true;
     currentShareOverride = null;
-    shareBtn.focus();
+    if (returnToPreview) {
+      previewShareBtn.focus();
+    } else {
+      shareBtn.focus();
+    }
   }
 
   async function copyShareText() {
@@ -2881,16 +2884,16 @@
 
   document.addEventListener("keydown", (event) => {
     if (event.key === "Escape") {
+      if (!shareModal.hidden) {
+        closeShareModal();
+        return;
+      }
       if (!previewModal.hidden) {
         closePreviewModal();
         return;
       }
       if (!uploadModal.hidden) {
         closeUploadModal();
-        return;
-      }
-      if (!shareModal.hidden) {
-        closeShareModal();
         return;
       }
       if (document.activeElement === searchInput && state.query) {
