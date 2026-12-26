@@ -790,7 +790,7 @@
 
       chatFeed.appendChild(card);
       if (idx === msgs.length - 1 && !state.isGenerating) {
-        card.scrollIntoView({ behavior: "smooth", block: "nearest" });
+        chatFeed.scrollTo({ top: chatFeed.scrollHeight, behavior: "smooth" });
       }
     });
 
@@ -802,7 +802,7 @@
         : `Reading full PDF (focus: Page ${state.currentPage})…`;
       loadingCard.innerHTML = `<div class="preview-spinner" aria-hidden="true"></div><span>${label}</span>`;
       chatFeed.appendChild(loadingCard);
-      loadingCard.scrollIntoView({ behavior: "smooth", block: "end" });
+      chatFeed.scrollTo({ top: chatFeed.scrollHeight, behavior: "smooth" });
     }
   }
 

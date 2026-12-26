@@ -162,10 +162,12 @@ export default {
       return handleScraperTrap(request, ctx, url);
     }
 
-    // Anti-scraper / Anti-AI crawler guard (allows normal browsers, Googlebot/Bingbot SEO, & legal/discovery files)
+    // Anti-scraper / Anti-AI crawler guard (allows normal browsers, Googlebot/Bingbot SEO, verification & legal files)
     const isPolicyOrAsset =
       path === "/privacy.html" ||
       path === "/terms.html" ||
+      path === "/BingSiteAuth.xml" ||
+      /^\/google[0-9a-f]+\.html$/i.test(path) ||
       /\.(css|png|jpg|jpeg|webp|svg|ico|ttf|woff2?|webmanifest)$/i.test(path);
     const userAgent = request.headers.get("User-Agent") || "";
     if (!isPolicyOrAsset && BLOCKED_BOT_UA_REGEX.test(userAgent)) {
