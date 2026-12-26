@@ -1352,7 +1352,7 @@
             ? `
               <div class="item-progress-wrap" data-progress-for="${item.id}">
                 <div class="progress-track">
-                  <div class="progress-fill is-active" data-bar-for="${item.id}" style="width: ${item.progress || 0}%"></div>
+                  <div class="progress-fill is-active" data-bar-for="${item.id}"></div>
                 </div>
                 <div class="item-progress-meta">
                   <span data-bytes-for="${item.id}">${formatBytes(item.loadedBytes || 0)} / ${formatBytes(item.blob ? item.blob.size : 0)}</span>
@@ -1383,6 +1383,14 @@
         `;
       })
       .join("");
+
+    // Apply per-file progress bar widths via CSSOM (no inline style="" attribute needed under strict CSP)
+    uploadQueue.forEach((item) => {
+      if (item.status === "uploading") {
+        const bar = uploadQueueList.querySelector(`[data-bar-for="${item.id}"]`);
+        if (bar) bar.style.width = `${Math.min(100, Math.max(0, item.progress || 0))}%`;
+      }
+    });
 
     if (!isUploadingBatch) {
       const hasProcessing = uploadQueue.some((item) => item.status === "processing");

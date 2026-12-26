@@ -143,6 +143,36 @@ const ALLOWED_TYPES = {
 
 export default {
   async fetch(request, env, ctx) {
+    const response = await handleWorkerRequest(request, env, ctx);
+    return withSecurityHeaders(response);
+  },
+};
+
+function withSecurityHeaders(response) {
+  const headers = new Headers(response.headers);
+  if (!headers.has("Strict-Transport-Security")) {
+    headers.set(
+      "Strict-Transport-Security",
+      "max-age=31536000; includeSubDomains; preload"
+    );
+  }
+  if (!headers.has("X-Content-Type-Options")) {
+    headers.set("X-Content-Type-Options", "nosniff");
+  }
+  if (!headers.has("Referrer-Policy")) {
+    headers.set("Referrer-Policy", "no-referrer");
+  }
+  if (!headers.has("X-Frame-Options")) {
+    headers.set("X-Frame-Options", "DENY");
+  }
+  return new Response(response.body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers,
+  });
+}
+
+async function handleWorkerRequest(request, env, ctx) {
     const url = new URL(request.url);
     const path = url.pathname;
 
@@ -233,8 +263,7 @@ export default {
       statusText: assetResp.statusText,
       headers,
     });
-  },
-};
+}
 
 /* ==========================================================================
    Dynamic SEO / Discovery Files (robots.txt, sitemap.xml, llms.txt)
