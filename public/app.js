@@ -122,6 +122,7 @@
   const previewDownloadBtn = document.getElementById("previewDownloadBtn");
   const closePreviewBtn = document.getElementById("closePreviewBtn");
   const previewLoading = document.getElementById("previewLoading");
+  const previewLocalView = document.getElementById("previewLocalView");
   const previewIframe = document.getElementById("previewIframe");
 
   // Install Web App banner elements
@@ -537,11 +538,11 @@
         ? `<a class="action-btn action-download" href="${escapeHtml(downloadUrl)}" target="_blank" rel="noopener noreferrer nofollow" aria-label="Download ${escapeHtml(item.title)}" title="Download">${ICONS.download}<span>Download</span></a>`
         : "";
       const previewBtnHtml = previewUrl
-        ? `<button type="button" class="action-btn action-preview" data-preview-url="${escapeHtml(previewUrl)}" data-view-url="${escapeHtml(safeUrl)}" data-download-url="${escapeHtml(downloadUrl)}" data-teach-url="${escapeHtml(teachUrl)}" data-title="${escapeHtml(item.title)}" data-format="${escapeHtml(fmt)}" data-meta="${escapeHtml([item.tag, item.format, item.size].filter(Boolean).join(" · "))}" aria-label="Preview ${escapeHtml(item.title)}" title="Live preview">${ICONS.eye}<span>Preview</span></button>`
+        ? `<button type="button" class="action-btn action-preview" data-file-id="${escapeHtml(fileId)}" data-preview-url="${escapeHtml(previewUrl)}" data-view-url="${escapeHtml(safeUrl)}" data-download-url="${escapeHtml(downloadUrl)}" data-teach-url="${escapeHtml(teachUrl)}" data-title="${escapeHtml(item.title)}" data-format="${escapeHtml(fmt)}" data-meta="${escapeHtml([item.tag, item.format, item.size].filter(Boolean).join(" · "))}" aria-label="Preview ${escapeHtml(item.title)}" title="Live preview">${ICONS.eye}<span>Preview</span></button>`
         : "";
 
       const titleMainHtml = previewUrl
-        ? `<button type="button" class="resource-main resource-main-btn" data-preview-url="${escapeHtml(previewUrl)}" data-view-url="${escapeHtml(safeUrl)}" data-download-url="${escapeHtml(downloadUrl)}" data-teach-url="${escapeHtml(teachUrl)}" data-title="${escapeHtml(item.title)}" data-format="${escapeHtml(fmt)}" data-meta="${escapeHtml([item.tag, item.format, item.size].filter(Boolean).join(" · "))}">
+        ? `<button type="button" class="resource-main resource-main-btn" data-file-id="${escapeHtml(fileId)}" data-preview-url="${escapeHtml(previewUrl)}" data-view-url="${escapeHtml(safeUrl)}" data-download-url="${escapeHtml(downloadUrl)}" data-teach-url="${escapeHtml(teachUrl)}" data-title="${escapeHtml(item.title)}" data-format="${escapeHtml(fmt)}" data-meta="${escapeHtml([item.tag, item.format, item.size].filter(Boolean).join(" · "))}">
             ${badgeHtml}
             <div class="resource-info">
               <span class="resource-title">${highlightText(item.title, query)}</span>
@@ -1014,6 +1015,7 @@
             class="nav-dropdown-item"
             role="menuitem"
             data-syllabus-preview="true"
+            data-file-id="${escapeHtml(fileId)}"
             data-preview-url="${escapeHtml(previewUrl)}"
             data-view-url="${escapeHtml(safeUrl)}"
             data-download-url="${escapeHtml(downloadUrl)}"
@@ -2126,19 +2128,356 @@
 
   let lastPreviewTrigger = null;
   let currentShareOverride = null;
+  let previewLocalBlobUrl = "";
+  let previewPdfDoc = null;
+  let previewPdfRenderTask = null;
+  let previewPdfLoadPromise = null;
+  let previewPdfWorkerBlobUrl = "";
+  let previewSessionSeq = 0;
+
+  const PREVIEW_PDFJS_URL = "https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.min.js";
+  const PREVIEW_PDFJS_SRI = "sha384-/1qUCSGwTur9vjf/z9lmu/eCUYbpOTgSjmpbMQZ1/CtX2v/WcAIKqRv+U1DUCG6e";
+  const PREVIEW_PDF_WORKER_URL = "https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.worker.min.js";
+
+  function revokePreviewLocalState() {
+    if (previewPdfRenderTask) {
+      try {
+        previewPdfRenderTask.cancel();
+      } catch {
+        // Ignore
+      }
+      previewPdfRenderTask = null;
+    }
+    if (previewPdfDoc) {
+      try {
+        previewPdfDoc.destroy();
+      } catch {
+        // Ignore
+      }
+      previewPdfDoc = null;
+    }
+    if (previewLocalBlobUrl) {
+      URL.revokeObjectURL(previewLocalBlobUrl);
+      previewLocalBlobUrl = "";
+    }
+  }
+
+  function getPreviewFileId(triggerEl) {
+    const direct = (triggerEl.dataset.fileId || "").trim();
+    if (/^[A-Za-z0-9_-]{10,80}$/.test(direct)) return direct;
+    const candidates = [triggerEl.dataset.viewUrl, triggerEl.dataset.previewUrl, triggerEl.dataset.downloadUrl];
+    for (const raw of candidates) {
+      const id = extractDriveFileId(null, raw || "");
+      if (id) return id;
+    }
+    return "";
+  }
+
+  function ensurePdfJsForPreview() {
+    if (window.pdfjsLib) return Promise.resolve(true);
+    if (previewPdfLoadPromise) return previewPdfLoadPromise;
+    previewPdfLoadPromise = new Promise((resolve) => {
+      const script = document.createElement("script");
+      script.src = PREVIEW_PDFJS_URL;
+      script.integrity = PREVIEW_PDFJS_SRI;
+      script.crossOrigin = "anonymous";
+      script.onload = async () => {
+        try {
+          if (window.pdfjsLib) {
+            if (!previewPdfWorkerBlobUrl) {
+              const resp = await fetch(PREVIEW_PDF_WORKER_URL, { mode: "cors" });
+              if (resp && resp.ok) {
+                const code = await resp.text();
+                if (code && code.length > 1000) {
+                  previewPdfWorkerBlobUrl = URL.createObjectURL(
+                    new Blob([code], { type: "application/javascript" })
+                  );
+                }
+              }
+            }
+            window.pdfjsLib.GlobalWorkerOptions.workerSrc =
+              previewPdfWorkerBlobUrl || PREVIEW_PDF_WORKER_URL;
+          }
+        } catch {
+          if (window.pdfjsLib) {
+            window.pdfjsLib.GlobalWorkerOptions.workerSrc = PREVIEW_PDF_WORKER_URL;
+          }
+        }
+        resolve(Boolean(window.pdfjsLib));
+      };
+      script.onerror = () => {
+        previewPdfLoadPromise = null;
+        resolve(false);
+      };
+      document.head.appendChild(script);
+    });
+    return previewPdfLoadPromise;
+  }
+
+  function renderPreviewOfflineCard(title, message) {
+    if (!previewLocalView) return;
+    previewLocalView.innerHTML = "";
+    const card = document.createElement("div");
+    card.className = "preview-offline-card";
+    card.innerHTML = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="1" y1="1" x2="23" y2="23"></line><path d="M16.72 11.06A10.94 10.94 0 0 1 19 12.55"></path><path d="M5 12.55a10.94 10.94 0 0 1 5.17-2.39"></path><path d="M10.71 5.05A16 16 0 0 1 22.58 9"></path><path d="M1.42 9a15.91 15.91 0 0 1 4.7-2.88"></path><path d="M8.53 16.11a6 6 0 0 1 6.95 0"></path><line x1="12" y1="20" x2="12.01" y2="20"></line></svg>`;
+    const h = document.createElement("p");
+    h.className = "preview-offline-title";
+    h.textContent = title;
+    const p = document.createElement("p");
+    p.className = "preview-offline-text";
+    p.textContent = message;
+    card.appendChild(h);
+    card.appendChild(p);
+    previewLocalView.appendChild(card);
+    previewLocalView.hidden = false;
+  }
+
+  async function renderOfflinePdfInPreview(pdfBlob, title, sessionId) {
+    if (!previewLocalView) return;
+    const loaded = await ensurePdfJsForPreview();
+    if (sessionId !== previewSessionSeq || previewModal.hidden) return;
+
+    if (!loaded || !window.pdfjsLib) {
+      previewLocalView.innerHTML = "";
+      const frame = document.createElement("iframe");
+      frame.className = "preview-offline-frame";
+      frame.src = previewLocalBlobUrl;
+      frame.title = title;
+      previewLocalView.appendChild(frame);
+      previewLocalView.hidden = false;
+      previewLoading.hidden = true;
+      return;
+    }
+
+    try {
+      const ab = await pdfBlob.arrayBuffer();
+      const doc = await window.pdfjsLib.getDocument({ data: ab }).promise;
+      if (sessionId !== previewSessionSeq || previewModal.hidden) {
+        doc.destroy();
+        return;
+      }
+      previewPdfDoc = doc;
+      let pageNum = 1;
+      const totalPages = doc.numPages;
+
+      previewLocalView.innerHTML = "";
+      const toolbar = document.createElement("div");
+      toolbar.className = "preview-local-toolbar";
+
+      const nav = document.createElement("div");
+      nav.className = "preview-local-nav";
+      const prevBtn = document.createElement("button");
+      prevBtn.type = "button";
+      prevBtn.className = "preview-local-btn";
+      prevBtn.textContent = "Prev";
+      const pageLabel = document.createElement("span");
+      pageLabel.className = "preview-local-page";
+      const nextBtn = document.createElement("button");
+      nextBtn.type = "button";
+      nextBtn.className = "preview-local-btn";
+      nextBtn.textContent = "Next";
+      nav.appendChild(prevBtn);
+      nav.appendChild(pageLabel);
+      nav.appendChild(nextBtn);
+
+      const badge = document.createElement("span");
+      badge.className = "preview-offline-badge";
+      badge.textContent = "Offline Copy";
+
+      toolbar.appendChild(nav);
+      toolbar.appendChild(badge);
+
+      const stage = document.createElement("div");
+      stage.className = "preview-local-stage";
+      const canvas = document.createElement("canvas");
+      canvas.className = "preview-offline-canvas";
+      stage.appendChild(canvas);
+
+      previewLocalView.appendChild(toolbar);
+      previewLocalView.appendChild(stage);
+      previewLocalView.hidden = false;
+      previewLoading.hidden = true;
+
+      const drawPage = async (num) => {
+        if (!previewPdfDoc || sessionId !== previewSessionSeq) return;
+        if (previewPdfRenderTask) {
+          try {
+            previewPdfRenderTask.cancel();
+          } catch {
+            // Ignore
+          }
+        }
+        pageNum = Math.min(totalPages, Math.max(1, num));
+        pageLabel.textContent = `Page ${pageNum} / ${totalPages}`;
+        prevBtn.disabled = pageNum <= 1;
+        nextBtn.disabled = pageNum >= totalPages;
+
+        const page = await previewPdfDoc.getPage(pageNum);
+        if (sessionId !== previewSessionSeq) return;
+        const baseVp = page.getViewport({ scale: 1 });
+        const stageW = Math.max(260, stage.clientWidth - 32);
+        const cssScale = Math.min(2.0, Math.max(0.45, stageW / baseVp.width));
+        let dpr = Math.min(window.devicePixelRatio || 1, 2);
+        const rawVp = page.getViewport({ scale: cssScale * dpr });
+        if (rawVp.width * rawVp.height > 8_000_000) {
+          dpr = Math.max(1, Math.sqrt(8_000_000 / ((rawVp.width / dpr) * (rawVp.height / dpr))));
+        }
+        const vp = page.getViewport({ scale: cssScale * dpr });
+        canvas.width = Math.floor(vp.width);
+        canvas.height = Math.floor(vp.height);
+        canvas.style.width = `${Math.floor(vp.width / dpr)}px`;
+        canvas.style.height = `${Math.floor(vp.height / dpr)}px`;
+        const ctx = canvas.getContext("2d", { alpha: false });
+        const task = page.render({ canvasContext: ctx, viewport: vp });
+        previewPdfRenderTask = task;
+        await task.promise;
+        previewPdfRenderTask = null;
+        stage.scrollTop = 0;
+      };
+
+      prevBtn.addEventListener("click", () => drawPage(pageNum - 1).catch(() => {}));
+      nextBtn.addEventListener("click", () => drawPage(pageNum + 1).catch(() => {}));
+      await drawPage(1);
+    } catch {
+      if (sessionId !== previewSessionSeq) return;
+      renderPreviewOfflineCard(
+        "Could not render cached PDF",
+        "Try tapping Download to open it with your device's PDF viewer, or reconnect to refresh the copy."
+      );
+      previewLoading.hidden = true;
+    }
+  }
+
+  async function openOfflinePreview(fileId, title, fmt, baseMeta, sessionId) {
+    previewIframe.hidden = true;
+    previewIframe.src = "about:blank";
+    previewLoading.hidden = false;
+    if (previewLocalView) {
+      previewLocalView.hidden = true;
+      previewLocalView.innerHTML = "";
+    }
+
+    const cacheKey = fileId ? `/api/pdf?id=${encodeURIComponent(fileId)}` : "";
+    if (!cacheKey || !window.UITOfflineCache || !window.UITOfflineCache.isOfflineEnabled()) {
+      previewLoading.hidden = true;
+      renderPreviewOfflineCard(
+        "You're offline",
+        "Offline Mode is turned off or this file isn't available offline. Please turn on your internet connection to open it."
+      );
+      return;
+    }
+
+    const cachedResp = await window.UITOfflineCache.getCachedFile(cacheKey);
+    if (sessionId !== previewSessionSeq || previewModal.hidden) return;
+
+    if (!cachedResp) {
+      previewLoading.hidden = true;
+      renderPreviewOfflineCard(
+        "Not saved for offline yet",
+        "Please turn on your internet connection to open this file once — it will then be saved automatically for offline preview."
+      );
+      return;
+    }
+
+    const blob = await cachedResp.blob();
+    if (sessionId !== previewSessionSeq || previewModal.hidden) return;
+    if (!blob || blob.size <= 0) {
+      previewLoading.hidden = true;
+      renderPreviewOfflineCard(
+        "Cached copy is empty",
+        "Please turn on your internet connection to reload this file."
+      );
+      return;
+    }
+
+    const ct = (cachedResp.headers.get("Content-Type") || blob.type || "").toLowerCase();
+    previewLocalBlobUrl = URL.createObjectURL(blob);
+    previewModalMeta.textContent = baseMeta ? `${baseMeta} · Offline Copy` : "Offline Copy";
+
+    if (previewDownloadBtn) {
+      previewDownloadBtn.href = previewLocalBlobUrl;
+      previewDownloadBtn.setAttribute("download", title);
+      previewDownloadBtn.removeAttribute("target");
+      previewDownloadBtn.hidden = false;
+    }
+
+    if (ct.startsWith("image/") || TEACHABLE_IMAGE_FORMATS.has(fmt)) {
+      previewLocalView.innerHTML = "";
+      const toolbar = document.createElement("div");
+      toolbar.className = "preview-local-toolbar";
+      const label = document.createElement("span");
+      label.className = "preview-local-page";
+      label.textContent = "Image Preview";
+      const badge = document.createElement("span");
+      badge.className = "preview-offline-badge";
+      badge.textContent = "Offline Copy";
+      toolbar.appendChild(label);
+      toolbar.appendChild(badge);
+
+      const stage = document.createElement("div");
+      stage.className = "preview-local-stage";
+      const img = document.createElement("img");
+      img.className = "preview-offline-img";
+      img.src = previewLocalBlobUrl;
+      img.alt = title;
+      stage.appendChild(img);
+
+      previewLocalView.appendChild(toolbar);
+      previewLocalView.appendChild(stage);
+      previewLocalView.hidden = false;
+      previewLoading.hidden = true;
+      return;
+    }
+
+    await renderOfflinePdfInPreview(blob, title, sessionId);
+  }
+
+  async function backgroundCacheForOffline(fileId, title, fmt) {
+    if (!navigator.onLine || isFileProtocol) return;
+    if (!fileId || !window.UITOfflineCache || !window.UITOfflineCache.isOfflineEnabled()) return;
+    if (fmt !== "PDF" && !TEACHABLE_IMAGE_FORMATS.has(fmt)) return;
+
+    const cacheKey = `/api/pdf?id=${encodeURIComponent(fileId)}`;
+    try {
+      const existing = await window.UITOfflineCache.getCachedFile(cacheKey);
+      if (existing) return;
+      const resp = await fetch(cacheKey, { method: "GET", credentials: "omit" });
+      if (!resp.ok) return;
+      const ct = (resp.headers.get("Content-Type") || "").toLowerCase();
+      if (ct.includes("text/html")) return;
+      const blob = await resp.blob();
+      if (blob && blob.size > 0) {
+        const stored = await window.UITOfflineCache.putCachedFile(cacheKey, blob, {
+          fileId,
+          title,
+          mimeType: ct || (fmt === "PDF" ? "application/pdf" : "image/jpeg"),
+        });
+        if (stored) refreshCacheStatsUi();
+      }
+    } catch {
+      // Silent background cache failure should never interrupt preview
+    }
+  }
 
   function openPreviewModal(triggerEl) {
     const previewUrl = sanitizeExternalUrl(triggerEl.dataset.previewUrl);
-    const viewUrl = sanitizeExternalUrl(triggerEl.dataset.viewUrl);
     const downloadUrl = sanitizeExternalUrl(triggerEl.dataset.downloadUrl);
     if (!previewUrl) return;
 
+    previewSessionSeq += 1;
+    const sessionId = previewSessionSeq;
+    revokePreviewLocalState();
+
     lastPreviewTrigger = triggerEl;
     const fmt = (triggerEl.dataset.format || "PDF").toUpperCase();
+    const title = triggerEl.dataset.title || "Document Preview";
+    const meta = triggerEl.dataset.meta || "";
+    const fileId = getPreviewFileId(triggerEl);
+
     previewFormatBadge.textContent = fmt.slice(0, 4);
     previewFormatBadge.className = `file-type-badge ${getFileBadgeClass(fmt)}`;
-    previewModalTitle.textContent = triggerEl.dataset.title || "Document Preview";
-    previewModalMeta.textContent = triggerEl.dataset.meta || "";
+    previewModalTitle.textContent = title;
+    previewModalMeta.textContent = meta;
 
     if (previewTeachBtn) {
       const teachUrl = triggerEl.dataset.teachUrl || "";
@@ -2152,7 +2491,7 @@
 
     if (previewShareBtn) {
       previewShareBtn.onclick = () => {
-        const noteTitle = triggerEl.dataset.title || "Lecture Notes";
+        const noteTitle = title;
         const teachUrl = triggerEl.dataset.teachUrl || "";
         const targetPath =
           teachUrl && teachUrl.startsWith("tutor.html?")
@@ -2165,21 +2504,49 @@
 
     if (downloadUrl) {
       previewDownloadBtn.href = downloadUrl;
+      previewDownloadBtn.setAttribute("target", "_blank");
+      previewDownloadBtn.removeAttribute("download");
       previewDownloadBtn.hidden = false;
     } else {
       previewDownloadBtn.hidden = true;
     }
 
-    previewLoading.hidden = false;
-    previewIframe.src = previewUrl;
     previewModal.hidden = false;
     closePreviewBtn.focus();
+
+    // When offline, serve directly from the 512 MB / 14d LRU cache!
+    if (!navigator.onLine) {
+      openOfflinePreview(fileId, title, fmt, meta, sessionId);
+      return;
+    }
+
+    if (previewLocalView) {
+      previewLocalView.hidden = true;
+      previewLocalView.innerHTML = "";
+    }
+    previewIframe.hidden = false;
+    previewLoading.hidden = false;
+    previewIframe.src = previewUrl;
+
+    // Silently cache this PDF/image in the background for future offline Live Previews!
+    backgroundCacheForOffline(fileId, title, fmt);
   }
 
   function closePreviewModal() {
+    previewSessionSeq += 1;
+    revokePreviewLocalState();
     previewModal.hidden = true;
     previewIframe.src = "about:blank";
+    previewIframe.hidden = false;
+    if (previewLocalView) {
+      previewLocalView.hidden = true;
+      previewLocalView.innerHTML = "";
+    }
     previewLoading.hidden = false;
+    if (previewDownloadBtn) {
+      previewDownloadBtn.removeAttribute("download");
+      previewDownloadBtn.setAttribute("target", "_blank");
+    }
     if (lastPreviewTrigger && typeof lastPreviewTrigger.focus === "function") {
       lastPreviewTrigger.focus();
     }

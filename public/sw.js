@@ -5,7 +5,8 @@
  * that can be found in the LICENSE file.
  */
 
-const CACHE_NAME = "uit-bu-notes-v24";
+const CACHE_NAME = "uit-bu-notes-v25";
+const VENDOR_CACHE = "uit-bu-notes-vendor-v1";
 const STATIC_ASSETS = [
   "/",
   "/index.html",
@@ -28,13 +29,40 @@ const STATIC_ASSETS = [
   "/fonts/Genos-Italic-VariableFont_wght.ttf",
 ];
 
+// Pinned viewer & math libraries so offline Live Preview and Tutor PDF rendering work cleanly
+const VENDOR_ASSETS = [
+  "https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.min.js",
+  "https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.worker.min.js",
+  "https://cdn.jsdelivr.net/npm/marked@12.0.2/marked.min.js",
+  "https://cdn.jsdelivr.net/npm/dompurify@3.1.6/dist/purify.min.js",
+  "https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js",
+  "https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js",
+  "https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css",
+];
+
 self.addEventListener("install", (event) => {
   event.waitUntil(
-    caches
-      .open(CACHE_NAME)
-      .then((cache) => cache.addAll(STATIC_ASSETS))
-      .then(() => self.skipWaiting())
-      .catch(() => {})
+    Promise.all([
+      caches
+        .open(CACHE_NAME)
+        .then((cache) => cache.addAll(STATIC_ASSETS))
+        .catch(() => {}),
+      caches
+        .open(VENDOR_CACHE)
+        .then((cache) =>
+          Promise.allSettled(
+            VENDOR_ASSETS.map(async (url) => {
+              const existing = await cache.match(url);
+              if (existing) return;
+              const resp = await fetch(url, { mode: "cors" });
+              if (resp && resp.ok) {
+                await cache.put(url, resp);
+              }
+            })
+          )
+        )
+        .catch(() => {}),
+    ]).then(() => self.skipWaiting())
   );
 });
 
@@ -45,7 +73,12 @@ self.addEventListener("activate", (event) => {
       .then((keys) =>
         Promise.all(
           keys
-            .filter((key) => key !== CACHE_NAME)
+            .filter(
+              (key) =>
+                key !== CACHE_NAME &&
+                key !== VENDOR_CACHE &&
+                key !== "uit-bu-notes-offline-v1"
+            )
             .map((key) => caches.delete(key))
         )
       )
@@ -58,12 +91,33 @@ self.addEventListener("fetch", (event) => {
   if (req.method !== "GET") return;
 
   const url = new URL(req.url);
-  // Never cache API calls or external origins
+
+  // Cache pinned jsDelivr viewer/math assets (and KaTeX font files) cache-first for fast offline rendering
+  if (url.origin === "https://cdn.jsdelivr.net") {
+    event.respondWith(
+      caches.open(VENDOR_CACHE).then(async (cache) => {
+        const cached = await cache.match(req);
+        if (cached) return cached;
+        try {
+          const response = await fetch(req);
+          if (response && response.ok && (response.type === "cors" || response.type === "basic")) {
+            cache.put(req, response.clone()).catch(() => {});
+          }
+          return response;
+        } catch {
+          return cached || Response.error();
+        }
+      })
+    );
+    return;
+  }
+
+  // Never cache API calls or other external origins here (UITOfflineCache manages /api/pdf?id=)
   if (url.origin !== self.location.origin || url.pathname.startsWith("/api/")) {
     return;
   }
 
-  // Network-first for HTML/CSS/JS so updates appear right away, with cache fallback offline
+  // Network-first for HTML/CSS/JS so updates appear right away, with query-agnostic cache fallback offline
   event.respondWith(
     fetch(req)
       .then((response) => {
@@ -73,7 +127,20 @@ self.addEventListener("fetch", (event) => {
         }
         return response;
       })
-      .catch(() => caches.match(req))
+      .catch(async () => {
+        const exact = await caches.match(req);
+        if (exact) return exact;
+        // Crucial for offline navigation to /tutor.html?id=...&title=... or /?title=...
+        const byPath = await caches.match(url.pathname, { ignoreSearch: true });
+        if (byPath) return byPath;
+        if (req.mode === "navigate") {
+          if (url.pathname.endsWith("/tutor.html")) {
+            return (await caches.match("/tutor.html")) || (await caches.match("/index.html"));
+          }
+          return (await caches.match("/index.html")) || (await caches.match("/"));
+        }
+        return Response.error();
+      })
   );
 });
 

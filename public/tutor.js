@@ -60,6 +60,7 @@
 
   const tutorPageBadge = document.getElementById("tutorPageBadge");
   const textExtractStatus = document.getElementById("textExtractStatus");
+  const offlineBanner = document.getElementById("offlineBanner");
   const clearChatBtn = document.getElementById("clearChatBtn");
   const modeBtns = Array.from(document.querySelectorAll(".quick-actions .mode-btn[data-mode]"));
   const scannedBanner = document.getElementById("scannedBanner");
@@ -132,7 +133,64 @@
     pdfLoadPromise: null,
   };
 
+  const OFFLINE_AI_MSG = "Please turn on your internet connection to use AI Tutor.";
+  const OFFLINE_VIDEOS_MSG = "Please turn on your internet connection to load related videos.";
+
   let toastTimer = null;
+  let pdfWorkerBlobUrl = "";
+  let cachedLocalBlobUrl = "";
+  let isViewingOfflineCopy = false;
+
+  function renderOfflineVideosNotice() {
+    if (videoStatusBar && videoStatusText && videoCachedBadge) {
+      videoStatusBar.hidden = false;
+      videoStatusText.textContent = "Offline";
+      videoCachedBadge.hidden = true;
+    }
+    if (videosList) {
+      videosList.innerHTML = "";
+      const box = document.createElement("div");
+      box.className = "video-fallback-box";
+      const h = document.createElement("p");
+      h.className = "video-fallback-title";
+      h.textContent = "You're offline";
+      const p = document.createElement("p");
+      p.className = "video-fallback-text";
+      p.textContent = OFFLINE_VIDEOS_MSG;
+      const retryBtn = document.createElement("button");
+      retryBtn.type = "button";
+      retryBtn.className = "video-action-btn is-watch";
+      retryBtn.textContent = "Try again";
+      retryBtn.addEventListener("click", () => {
+        if (!navigator.onLine) {
+          showToast(OFFLINE_VIDEOS_MSG);
+          return;
+        }
+        state.videosLoadedOnce = true;
+        runConceptVideoSearch("note");
+      });
+      box.appendChild(h);
+      box.appendChild(p);
+      box.appendChild(retryBtn);
+      videosList.appendChild(box);
+    }
+  }
+
+  function updateOnlineStatus() {
+    const offline = !navigator.onLine;
+    if (offlineBanner) {
+      offlineBanner.hidden = !offline;
+    }
+    if (offline && state.activePanel === "videos" && !state.videosLoadedOnce) {
+      renderOfflineVideosNotice();
+    } else if (!offline && state.activePanel === "videos" && !state.videosLoadedOnce) {
+      state.videosLoadedOnce = true;
+      runConceptVideoSearch("note");
+    }
+  }
+
+  window.addEventListener("offline", updateOnlineStatus);
+  window.addEventListener("online", updateOnlineStatus);
 
   /* ---------- Theme (shared with index.html) ---------- */
   function initTheme() {
@@ -328,17 +386,89 @@
     updateControlsDisabled();
   }
 
-  function configurePdfWorker() {
+  async function configurePdfWorker() {
     if (!window.pdfjsLib) return;
-    // Same-origin Blob wrapper cleanly avoids cross-origin Worker restrictions
+    if (pdfWorkerBlobUrl) {
+      window.pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerBlobUrl;
+      return;
+    }
+    // Fetch worker script (served straight from SW vendor cache offline!) into a self-contained Blob
     try {
-      const workerBlob = new Blob([`importScripts("${PDF_WORKER_URL}");`], {
-        type: "application/javascript",
-      });
-      window.pdfjsLib.GlobalWorkerOptions.workerSrc = URL.createObjectURL(workerBlob);
+      const resp = await fetch(PDF_WORKER_URL, { mode: "cors" });
+      if (resp && resp.ok) {
+        const code = await resp.text();
+        if (code && code.length > 1000) {
+          pdfWorkerBlobUrl = URL.createObjectURL(
+            new Blob([code], { type: "application/javascript" })
+          );
+          window.pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerBlobUrl;
+          return;
+        }
+      }
+    } catch {
+      // Fall through to importScripts blob wrapper
+    }
+    try {
+      pdfWorkerBlobUrl = URL.createObjectURL(
+        new Blob([`importScripts("${PDF_WORKER_URL}");`], {
+          type: "application/javascript",
+        })
+      );
+      window.pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerBlobUrl;
     } catch {
       window.pdfjsLib.GlobalWorkerOptions.workerSrc = PDF_WORKER_URL;
     }
+  }
+
+  function showCachedFallbackInStage(blob, isImage) {
+    if (cachedLocalBlobUrl) {
+      URL.revokeObjectURL(cachedLocalBlobUrl);
+      cachedLocalBlobUrl = "";
+    }
+    cachedLocalBlobUrl = URL.createObjectURL(blob);
+    pdfLoading.hidden = true;
+    pdfError.hidden = true;
+    pdfCanvas.hidden = true;
+    Array.from(pdfStage.querySelectorAll(".pdf-offline-fallback-frame, .pdf-offline-fallback-img")).forEach(
+      (el) => el.remove()
+    );
+    if (isImage) {
+      const img = document.createElement("img");
+      img.className = "pdf-offline-fallback-img";
+      img.src = cachedLocalBlobUrl;
+      img.alt = titleParam;
+      pdfStage.appendChild(img);
+    } else {
+      const iframe = document.createElement("iframe");
+      iframe.className = "pdf-offline-fallback-frame";
+      iframe.src = cachedLocalBlobUrl;
+      iframe.title = titleParam;
+      pdfStage.appendChild(iframe);
+    }
+    downloadPdfLink.href = cachedLocalBlobUrl;
+    downloadPdfLink.setAttribute("download", titleParam);
+    downloadPdfLink.removeAttribute("target");
+    downloadPdfLink.hidden = false;
+    textExtractStatus.textContent = "Offline copy";
+    isViewingOfflineCopy = true;
+    state.fileReady = true;
+    state.totalPages = 1;
+    state.currentPage = 1;
+    pageCountText.textContent = "/ —";
+    updateControlsDisabled();
+  }
+
+  async function cacheResponseBlobSafely(fileUrl, blob, fallbackMime) {
+    if (!window.UITOfflineCache || !window.UITOfflineCache.isOfflineEnabled()) return;
+    if (!blob || blob.size <= 0) return;
+    const ct = (blob.type || fallbackMime || "").toLowerCase();
+    if (ct.includes("text/html")) return;
+    const ok = await window.UITOfflineCache.putCachedFile(fileUrl, blob, {
+      fileId,
+      title: titleParam,
+      mimeType: blob.type || fallbackMime || "application/pdf",
+    });
+    if (ok) refreshTutorCacheUi();
   }
 
   async function loadPdf() {
@@ -351,35 +481,34 @@
     downloadPdfLink.href = driveDownloadUrl;
     downloadPdfLink.hidden = false;
 
-    if (!window.pdfjsLib) {
-      setPdfError("PDF viewer library failed to load. Check your internet connection and refresh.");
-      return;
-    }
+    const fileUrl = `/api/pdf?id=${encodeURIComponent(fileId)}`;
+    isViewingOfflineCopy = false;
 
-    configurePdfWorker();
-
-    try {
-      const fileUrl = `/api/pdf?id=${encodeURIComponent(fileId)}`;
-
-      // Check 512 MB / 14-day LRU on-device offline cache FIRST!
-      if (window.UITOfflineCache && window.UITOfflineCache.isOfflineEnabled()) {
-        const cachedResp = await window.UITOfflineCache.getCachedFile(fileUrl);
-        if (cachedResp) {
+    // 1. Check 512 MB / 14-day LRU on-device offline cache FIRST!
+    if (window.UITOfflineCache && window.UITOfflineCache.isOfflineEnabled()) {
+      const cachedResp = await window.UITOfflineCache.getCachedFile(fileUrl);
+      if (cachedResp) {
+        try {
           const ct = (cachedResp.headers.get("Content-Type") || "").toLowerCase();
           if (state.isImageFile || ct.startsWith("image/")) {
             state.isImageFile = true;
             const blob = await cachedResp.blob();
-            const objUrl = URL.createObjectURL(blob);
+            if (cachedLocalBlobUrl) URL.revokeObjectURL(cachedLocalBlobUrl);
+            cachedLocalBlobUrl = URL.createObjectURL(blob);
+            downloadPdfLink.href = cachedLocalBlobUrl;
+            downloadPdfLink.setAttribute("download", titleParam);
+            downloadPdfLink.removeAttribute("target");
             const img = await new Promise((resolve, reject) => {
               const el = new Image();
               el.onload = () => resolve(el);
               el.onerror = () => reject(new Error("Could not decode cached image."));
-              el.src = objUrl;
+              el.src = cachedLocalBlobUrl;
             });
             state.imageObj = img;
             state.totalPages = 1;
             state.currentPage = 1;
             state.fileReady = true;
+            isViewingOfflineCopy = true;
             state.pageTexts.set(1, "");
             pageInput.max = "1";
             pageCountText.textContent = "/ 1";
@@ -389,11 +518,26 @@
             await renderCurrentImage();
             return;
           }
-          const ab = await cachedResp.arrayBuffer();
+
+          const cachedBlob = await cachedResp.blob();
+          if (!window.pdfjsLib) {
+            showCachedFallbackInStage(cachedBlob, false);
+            return;
+          }
+          await configurePdfWorker();
+          const ab = await cachedBlob.arrayBuffer();
           state.pdfDoc = await window.pdfjsLib.getDocument({ data: ab }).promise;
           state.fileReady = true;
+          isViewingOfflineCopy = true;
           state.totalPages = state.pdfDoc.numPages;
           state.currentPage = 1;
+          if (!navigator.onLine) {
+            if (cachedLocalBlobUrl) URL.revokeObjectURL(cachedLocalBlobUrl);
+            cachedLocalBlobUrl = URL.createObjectURL(cachedBlob);
+            downloadPdfLink.href = cachedLocalBlobUrl;
+            downloadPdfLink.setAttribute("download", titleParam);
+            downloadPdfLink.removeAttribute("target");
+          }
           pageInput.max = String(state.totalPages);
           pageCountText.textContent = `/ ${state.totalPages}`;
           pdfLoading.hidden = true;
@@ -401,9 +545,36 @@
           pdfCanvas.hidden = false;
           await renderCurrentPage();
           return;
+        } catch {
+          // If cached copy failed with pdf.js offline, try browser native PDF blob fallback
+          if (!navigator.onLine) {
+            const retryResp = await window.UITOfflineCache.getCachedFile(fileUrl);
+            if (retryResp) {
+              const rawBlob = await retryResp.blob();
+              showCachedFallbackInStage(rawBlob, state.isImageFile);
+              return;
+            }
+          }
         }
       }
+    }
 
+    // 2. If offline and not in cache, show a clear friendly message
+    if (!navigator.onLine) {
+      setPdfError(
+        "You're offline and this file isn't saved on your device yet. Please turn on your internet connection to open it once."
+      );
+      return;
+    }
+
+    if (!window.pdfjsLib) {
+      setPdfError("PDF viewer library failed to load. Check your internet connection and refresh.");
+      return;
+    }
+
+    await configurePdfWorker();
+
+    try {
       if (state.isImageFile) {
         pdfLoadingText.textContent = "Loading image from Google Drive…";
         const resp = await fetch(fileUrl, { method: "GET", credentials: "omit" });
@@ -414,13 +585,7 @@
           );
         }
         const blob = await resp.blob();
-        if (window.UITOfflineCache && window.UITOfflineCache.isOfflineEnabled()) {
-          window.UITOfflineCache.putCachedFile(fileUrl, blob, {
-            fileId,
-            title: titleParam,
-            mimeType: blob.type || "image/jpeg",
-          });
-        }
+        cacheResponseBlobSafely(fileUrl, blob, "image/jpeg");
         const objUrl = URL.createObjectURL(blob);
         const img = await new Promise((resolve, reject) => {
           const el = new Image();
@@ -455,14 +620,15 @@
         // Silently save full PDF into 512 MB / 14d LRU offline cache in the background
         if (window.UITOfflineCache && window.UITOfflineCache.isOfflineEnabled()) {
           fetch(fileUrl, { method: "GET", credentials: "omit" })
-            .then((r) => (r.ok ? r.blob() : null))
-            .then((blob) => {
-              if (blob && blob.size > 0) {
-                window.UITOfflineCache.putCachedFile(fileUrl, blob, {
-                  fileId,
-                  title: titleParam,
-                  mimeType: blob.type || "application/pdf",
-                });
+            .then((r) => {
+              if (!r.ok) return null;
+              const ct = (r.headers.get("Content-Type") || "").toLowerCase();
+              if (ct.includes("text/html")) return null;
+              return r.blob().then((blob) => ({ blob, ct }));
+            })
+            .then((res) => {
+              if (res && res.blob && res.blob.size > 0) {
+                cacheResponseBlobSafely(fileUrl, res.blob, res.ct || "application/pdf");
               }
             })
             .catch(() => {});
@@ -480,6 +646,7 @@
         if (ct.startsWith("image/")) {
           state.isImageFile = true;
           const blob = await resp.blob();
+          cacheResponseBlobSafely(fileUrl, blob, ct);
           const objUrl = URL.createObjectURL(blob);
           const img = await new Promise((resolve, reject) => {
             const el = new Image();
@@ -500,7 +667,9 @@
           await renderCurrentImage();
           return;
         }
-        const arrayBuffer = await resp.arrayBuffer();
+        const fullBlob = await resp.blob();
+        cacheResponseBlobSafely(fileUrl, fullBlob, ct || "application/pdf");
+        const arrayBuffer = await fullBlob.arrayBuffer();
         state.pdfDoc = await window.pdfjsLib.getDocument({ data: arrayBuffer }).promise;
       }
 
@@ -519,7 +688,7 @@
       setPdfError(
         err && err.message
           ? err.message
-          : "Unable to load this PDF inside the tutor. Try opening it directly in Google Drive."
+          : "Unable to load this PDF inside the tutor. Try opening it directly from the directory."
       );
     }
   }
@@ -555,7 +724,7 @@
     pageInput.value = "1";
     tutorPageBadge.textContent = "Image";
     chatInput.placeholder = "Ask a doubt about this image...";
-    textExtractStatus.textContent = "Full image mode";
+    textExtractStatus.textContent = isViewingOfflineCopy ? "Offline copy · Image" : "Full image mode";
     scannedBanner.hidden = true;
     renderChatFeed();
     updateControlsDisabled();
@@ -615,7 +784,7 @@
       state.renderTask = null;
 
       // Update status cleanly — full PDF is read directly by Gemini Files API
-      textExtractStatus.textContent = `Full PDF mode · ${state.totalPages} ${state.totalPages === 1 ? "page" : "pages"}`;
+      textExtractStatus.textContent = `${isViewingOfflineCopy ? "Offline copy" : "Full PDF mode"} · ${state.totalPages} ${state.totalPages === 1 ? "page" : "pages"}`;
       scannedBanner.hidden = true;
 
       renderChatFeed();
@@ -703,12 +872,12 @@
     const onCooldown = Date.now() < state.cooldownUntil;
     const lockTutor = !ready || state.isGenerating || onCooldown;
 
-    prevPageBtn.disabled = !ready || state.isImageFile || state.currentPage <= 1;
-    nextPageBtn.disabled = !ready || state.isImageFile || state.currentPage >= state.totalPages;
-    pageInput.disabled = !ready || state.isImageFile;
-    zoomOutBtn.disabled = !ready;
-    zoomInBtn.disabled = !ready;
-    fitWidthBtn.disabled = !ready;
+    prevPageBtn.disabled = !ready || !state.pdfDoc || state.isImageFile || state.currentPage <= 1;
+    nextPageBtn.disabled = !ready || !state.pdfDoc || state.isImageFile || state.currentPage >= state.totalPages;
+    pageInput.disabled = !ready || !state.pdfDoc || state.isImageFile;
+    zoomOutBtn.disabled = !ready || (!state.pdfDoc && !state.imageObj);
+    zoomInBtn.disabled = !ready || (!state.pdfDoc && !state.imageObj);
+    fitWidthBtn.disabled = !ready || (!state.pdfDoc && !state.imageObj);
 
     modeBtns.forEach((btn) => {
       btn.disabled = lockTutor;
@@ -971,6 +1140,12 @@
       });
     }
 
+    if (!navigator.onLine) {
+      msgs.push({ role: "error", text: OFFLINE_AI_MSG });
+      renderChatFeed();
+      return;
+    }
+
     const historyForRequest =
       mode === "followup"
         ? msgs
@@ -1026,7 +1201,9 @@
     } catch {
       msgs.push({
         role: "error",
-        text: "Network error — could not reach the AI tutor. Please try again.",
+        text: !navigator.onLine
+          ? OFFLINE_AI_MSG
+          : "Network error — could not reach the AI tutor. Please try again.",
       });
     } finally {
       state.isGenerating = false;
@@ -1178,6 +1355,10 @@
 
     // Strict lazy-loading: only analyze concepts & fetch videos the first time the tab is opened
     if (target === "videos" && !state.videosLoadedOnce) {
+      if (!navigator.onLine) {
+        renderOfflineVideosNotice();
+        return;
+      }
       state.videosLoadedOnce = true;
       runConceptVideoSearch("note");
     }
@@ -1260,6 +1441,10 @@
 
   async function runConceptVideoSearch(scope = "note") {
     if (state.isLoadingVideos) return;
+    if (!navigator.onLine) {
+      renderOfflineVideosNotice();
+      return;
+    }
 
     const fallbackTitle = cleanNoteTitleForSearch(titleParam);
     const pageNum = state.currentPage;
@@ -1571,6 +1756,10 @@
 
   async function loadVideos(rawQuery) {
     if (state.isLoadingVideos) return;
+    if (!navigator.onLine) {
+      renderOfflineVideosNotice();
+      return;
+    }
     const query = String(rawQuery || "")
       .replace(/\s+/g, " ")
       .trim()
@@ -1638,11 +1827,15 @@
       }
       renderVideosResult(result);
     } catch {
-      renderVideoFallback(
-        "Network error",
-        "Could not reach the video finder right now. Try opening YouTube directly.",
-        `https://www.youtube.com/results?search_query=${encodeURIComponent(`${query} lecture tutorial`)}`
-      );
+      if (!navigator.onLine) {
+        renderOfflineVideosNotice();
+      } else {
+        renderVideoFallback(
+          "Network error",
+          "Could not reach the video finder right now. Try opening YouTube directly.",
+          `https://www.youtube.com/results?search_query=${encodeURIComponent(`${query} lecture tutorial`)}`
+        );
+      }
     } finally {
       state.isLoadingVideos = false;
       setVideoButtonsDisabled(false);
@@ -1651,6 +1844,10 @@
 
   function openVideoModal(video) {
     if (!videoModal || !videoModalIframe) return;
+    if (!navigator.onLine) {
+      showToast(OFFLINE_VIDEOS_MSG);
+      return;
+    }
     videoModalTitle.textContent = video.title;
     videoModalChannel.textContent = video.channelTitle;
     videoModalExternal.href = video.url;
@@ -1718,6 +1915,7 @@
   syncTutorSettingsUi();
   initResizer();
   initNavbarNoteSearch();
+  updateOnlineStatus();
   docTitle.textContent = titleParam;
   document.title = `${titleParam} — Teach this PDF`;
   if (videoSearchInput) {
