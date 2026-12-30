@@ -534,8 +534,8 @@
       const teachBtnHtml = teachUrl
         ? `<a class="action-btn action-teach" href="${escapeHtml(teachUrl)}" aria-label="Teach ${escapeHtml(item.title)}" title="Teach with AI">${ICONS.teach}<span>Teach</span></a>`
         : "";
-      const downloadBtnHtml = downloadUrl
-        ? `<a class="action-btn action-download" href="${escapeHtml(downloadUrl)}" target="_blank" rel="noopener noreferrer nofollow" aria-label="Download ${escapeHtml(item.title)}" title="Download">${ICONS.download}<span>Download</span></a>`
+      const downloadBtnHtml = safeUrl
+        ? `<a class="action-btn action-download" href="${escapeHtml(safeUrl)}" target="_blank" rel="noopener noreferrer nofollow" aria-label="Open ${escapeHtml(item.title)} in Drive" title="Open in Drive">${ICONS.external}<span>Open in Drive</span></a>`
         : "";
       const previewBtnHtml = previewUrl
         ? `<button type="button" class="action-btn action-preview" data-file-id="${escapeHtml(fileId)}" data-preview-url="${escapeHtml(previewUrl)}" data-view-url="${escapeHtml(safeUrl)}" data-download-url="${escapeHtml(downloadUrl)}" data-teach-url="${escapeHtml(teachUrl)}" data-title="${escapeHtml(item.title)}" data-format="${escapeHtml(fmt)}" data-meta="${escapeHtml([item.tag, item.format, item.size].filter(Boolean).join(" · "))}" aria-label="Preview ${escapeHtml(item.title)}" title="Live preview">${ICONS.eye}<span>Preview</span></button>`
@@ -2342,7 +2342,7 @@
       if (sessionId !== previewSessionSeq) return;
       renderPreviewOfflineCard(
         "Could not render cached PDF",
-        "Try tapping Download to open it with your device's PDF viewer, or reconnect to refresh the copy."
+        "Try tapping Save Offline Copy above to open it with your device's PDF viewer, or reconnect to refresh the copy."
       );
       previewLoading.hidden = true;
     }
@@ -2397,7 +2397,11 @@
     if (previewDownloadBtn) {
       previewDownloadBtn.href = previewLocalBlobUrl;
       previewDownloadBtn.setAttribute("download", title);
+      previewDownloadBtn.setAttribute("aria-label", "Save offline copy");
+      previewDownloadBtn.setAttribute("title", "Save offline copy");
       previewDownloadBtn.removeAttribute("target");
+      const label = previewDownloadBtn.querySelector(".action-label");
+      if (label) label.textContent = "Save Copy";
       previewDownloadBtn.hidden = false;
     }
 
@@ -2502,10 +2506,16 @@
       };
     }
 
-    if (downloadUrl) {
-      previewDownloadBtn.href = downloadUrl;
+    const viewUrl = sanitizeExternalUrl(triggerEl.dataset.viewUrl);
+    const driveUrl = viewUrl || downloadUrl;
+    if (driveUrl) {
+      previewDownloadBtn.href = driveUrl;
       previewDownloadBtn.setAttribute("target", "_blank");
+      previewDownloadBtn.setAttribute("aria-label", "Open in Google Drive");
+      previewDownloadBtn.setAttribute("title", "Open in Drive");
       previewDownloadBtn.removeAttribute("download");
+      const label = previewDownloadBtn.querySelector(".action-label");
+      if (label) label.textContent = "Open in Drive";
       previewDownloadBtn.hidden = false;
     } else {
       previewDownloadBtn.hidden = true;
@@ -2546,6 +2556,10 @@
     if (previewDownloadBtn) {
       previewDownloadBtn.removeAttribute("download");
       previewDownloadBtn.setAttribute("target", "_blank");
+      previewDownloadBtn.setAttribute("aria-label", "Open in Google Drive");
+      previewDownloadBtn.setAttribute("title", "Open in Drive");
+      const label = previewDownloadBtn.querySelector(".action-label");
+      if (label) label.textContent = "Open in Drive";
     }
     if (lastPreviewTrigger && typeof lastPreviewTrigger.focus === "function") {
       lastPreviewTrigger.focus();

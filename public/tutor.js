@@ -477,8 +477,12 @@
       return;
     }
 
-    const driveDownloadUrl = `https://drive.google.com/uc?export=download&id=${encodeURIComponent(fileId)}`;
-    downloadPdfLink.href = driveDownloadUrl;
+    const driveViewUrl = `https://drive.google.com/file/d/${encodeURIComponent(fileId)}/view`;
+    downloadPdfLink.href = driveViewUrl;
+    downloadPdfLink.setAttribute("aria-label", "Open in Google Drive");
+    downloadPdfLink.setAttribute("title", "Open in Drive");
+    downloadPdfLink.setAttribute("target", "_blank");
+    downloadPdfLink.removeAttribute("download");
     downloadPdfLink.hidden = false;
 
     const fileUrl = `/api/pdf?id=${encodeURIComponent(fileId)}`;
@@ -495,9 +499,11 @@
             const blob = await cachedResp.blob();
             if (cachedLocalBlobUrl) URL.revokeObjectURL(cachedLocalBlobUrl);
             cachedLocalBlobUrl = URL.createObjectURL(blob);
-            downloadPdfLink.href = cachedLocalBlobUrl;
-            downloadPdfLink.setAttribute("download", titleParam);
-            downloadPdfLink.removeAttribute("target");
+            if (!navigator.onLine) {
+              downloadPdfLink.href = cachedLocalBlobUrl;
+              downloadPdfLink.setAttribute("download", titleParam);
+              downloadPdfLink.removeAttribute("target");
+            }
             const img = await new Promise((resolve, reject) => {
               const el = new Image();
               el.onload = () => resolve(el);
@@ -2041,9 +2047,7 @@
           isTeachable,
           href: isTeachable
             ? `tutor.html?id=${encodeURIComponent(id)}&title=${encodeURIComponent(item.title || "Lecture Notes")}&format=${encodeURIComponent(fmt)}`
-            : id
-              ? `https://drive.google.com/uc?export=download&id=${encodeURIComponent(id)}`
-              : url,
+            : url,
         });
       };
 
@@ -2186,7 +2190,7 @@
           const rightBadge = isCurrent
             ? `<span class="tutor-search-item-badge">Open</span>`
             : !item.isTeachable
-              ? `<span class="tutor-search-item-badge">Download</span>`
+              ? `<span class="tutor-search-item-badge">Drive ↗</span>`
               : "";
           const targetAttr = item.isTeachable
             ? ""
