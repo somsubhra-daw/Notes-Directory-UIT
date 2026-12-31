@@ -53,6 +53,7 @@
   const previewShareBtn = document.getElementById("previewShareBtn");
   const homeLogoBtn = document.getElementById("homeLogoBtn");
   const searchInput = document.getElementById("searchInput");
+  const searchDropdown = document.getElementById("searchDropdown");
   const clearSearchBtn = document.getElementById("clearSearchBtn");
   const filterBtns = Array.from(document.querySelectorAll(".filter-btn"));
   const exploreBtns = Array.from(document.querySelectorAll("[data-explore]"));
@@ -82,6 +83,10 @@
 
   // Upload modal elements
   const uploadBtn = document.getElementById("uploadBtn");
+  const uploadDeptModal = document.getElementById("uploadDeptModal");
+  const closeUploadDeptBtn = document.getElementById("closeUploadDeptBtn");
+  const uploadDeptBtns = Array.from(document.querySelectorAll("[data-upload-dept]"));
+  const uploadDeptBadge = document.getElementById("uploadDeptBadge");
   const uploadModal = document.getElementById("uploadModal");
   const closeUploadBtn = document.getElementById("closeUploadBtn");
   const cancelUploadBtn = document.getElementById("cancelUploadBtn");
@@ -89,6 +94,7 @@
   const fileInput = document.getElementById("fileInput");
   const compressionMode = document.getElementById("compressionMode");
   const uploadTagInput = document.getElementById("uploadTagInput");
+  const uploadDateInput = document.getElementById("uploadDateInput");
   const uploadError = document.getElementById("uploadError");
   const uploadBatchProgress = document.getElementById("uploadBatchProgress");
   const batchProgressLabel = document.getElementById("batchProgressLabel");
@@ -145,7 +151,7 @@
     updatedAt: "",
     query: "",
     type: "all", // "all" | "notes" | "pyqs"
-    collapsed: new Set(),
+    expandedKey: "", // Single-open accordion: "" means all collapsed
     loading: false,
     syncing: false,
     error: "",
@@ -161,6 +167,7 @@
   let uploadQueue = []; // array of { id, rawFile, ext, fileName, mimeType, blob, previewUrl, isImage, statsText, note, status, errorMsg, progress, loadedBytes, speedText }
   let uploadQueueSeq = 0;
   let isUploadingBatch = false;
+  let selectedUploadDept = "";
   let resumableUnsupported = false; // cached if Apps Script returns 501 once
   const MAX_PARALLEL_OPTIMIZE = 3;
   const MAX_PARALLEL_UPLOADS = 3;
@@ -410,8 +417,12 @@
   }
 
   function renderQuickNav(semesters) {
+    if (!quickNav) return;
+    const activeSemesters = state.selectedSemesterId
+      ? semesters.filter((s) => s.id === state.selectedSemesterId)
+      : semesters;
     const links = [];
-    semesters.forEach((semester) => {
+    activeSemesters.forEach((semester) => {
       semester.papers.forEach((paper) => {
         const key = getPaperKey(semester, paper);
         links.push(
@@ -798,6 +809,7 @@
     refreshBtn.classList.toggle("is-spinning", state.loading);
     renderStorageFooter();
     renderSemesterGrid();
+    renderQuickNav(state.semesters);
     renderHallOfFame();
     renderSyllabusDropdown();
     syncExploreActiveState();
@@ -871,7 +883,7 @@
         totalVisiblePyqs += visiblePyqs.length;
 
         const key = getPaperKey(semester, paper);
-        const isCollapsed = !terms.length && state.collapsed.has(key);
+        const isCollapsed = !terms.length && state.expandedKey !== key;
         const showNotesSection = visibleNotes.length > 0;
         const showPyqsSection = visiblePyqs.length > 0;
         const bodyClasses =
@@ -1272,6 +1284,7 @@
     isUploadingBatch = false;
     fileInput.value = "";
     uploadTagInput.value = "";
+    if (uploadDateInput) uploadDateInput.value = "";
     compressionMode.value = "max";
     uploadError.hidden = true;
     uploadError.textContent = "";
@@ -1292,7 +1305,36 @@
     uploadError.hidden = false;
   }
 
+  function closeAllUploadDialogs() {
+    if (uploadDeptModal) uploadDeptModal.hidden = true;
+    if (uploadModal) uploadModal.hidden = true;
+    selectedUploadDept = "";
+    uploadQueue.forEach(revokeItemPreview);
+    uploadQueue = [];
+    uploadBtn.focus();
+  }
+
   function openUploadModal() {
+    // Always ask department (CSE or IT) first!
+    selectedUploadDept = "";
+    resetUploadState();
+    uploadModal.hidden = true;
+    if (uploadDeptModal) {
+      uploadDeptModal.hidden = false;
+      const firstBtn = uploadDeptBtns[0];
+      if (firstBtn) firstBtn.focus();
+      return;
+    }
+    selectedUploadDept = "CSE";
+    uploadModal.hidden = false;
+    dropZone.focus();
+  }
+
+  function proceedWithUploadDept(dept) {
+    const cleanDept = dept === "IT" ? "IT" : "CSE";
+    selectedUploadDept = cleanDept;
+    if (uploadDeptBadge) uploadDeptBadge.textContent = cleanDept;
+    if (uploadDeptModal) uploadDeptModal.hidden = true;
     resetUploadState();
     uploadModal.hidden = false;
     dropZone.focus();
@@ -1300,10 +1342,7 @@
 
   function closeUploadModal() {
     if (isUploadingBatch) return;
-    uploadModal.hidden = true;
-    uploadQueue.forEach(revokeItemPreview);
-    uploadQueue = [];
-    uploadBtn.focus();
+    closeAllUploadDialogs();
   }
 
   function renderUploadQueue() {
@@ -1831,7 +1870,7 @@
     });
   }
 
-  async function uploadSingleFileWithResumable(item, tag, onProgress) {
+  async function uploadSingleFileWithResumable(item, tag, dept, fileDate, onProgress) {
     // Try direct 50 MB resumable upload first (skip extra round-trip if already known unsupported)
     if (!resumableUnsupported) {
       const initResp = await fetch("/api/upload-init", {
@@ -1843,6 +1882,8 @@
           mimeType: item.mimeType,
           fileSize: item.blob.size,
           tag,
+          dept,
+          fileDate,
         }),
       });
       const initData = await initResp.json().catch(() => null);
@@ -1922,7 +1963,7 @@
         }
       };
       xhr.onerror = () => reject(new Error("Upload failed. Check your connection and try again."));
-      xhr.send(JSON.stringify({ fileName: item.fileName, mimeType: item.mimeType, dataBase64, tag }));
+      xhr.send(JSON.stringify({ fileName: item.fileName, mimeType: item.mimeType, dataBase64, tag, dept, fileDate }));
     });
     if (typeof onProgress === "function") onProgress(100, item.blob.size, "Done");
     return result.file || null;
@@ -1956,9 +1997,12 @@
     closeUploadBtn.disabled = true;
     compressionMode.disabled = true;
     uploadTagInput.disabled = true;
+    if (uploadDateInput) uploadDateInput.disabled = true;
     submitUploadBtn.disabled = true;
 
     const tag = uploadTagInput.value.trim();
+    const dept = selectedUploadDept === "IT" ? "IT" : "CSE";
+    const fileDate = uploadDateInput ? uploadDateInput.value.trim() : "";
     let uploadedCount = 0;
     let failedCount = 0;
 
@@ -1980,6 +2024,8 @@
         const uploadedFile = await uploadSingleFileWithResumable(
           item,
           tag,
+          dept,
+          fileDate,
           (pct, loadedBytes, speedText) => {
             item.progress = pct;
             item.loadedBytes = loadedBytes;
@@ -1997,10 +2043,12 @@
           state.storageBytes += item.blob.size;
         }
         if (uploadedFile) {
-          // Ensure format & fileId are present immediately so the Teach button shows without refresh
+          // Ensure format & fileId are present immediately so the Teach button shows without refresh,
+          // and keep the user-facing display name clean (backend prefix/date stays strictly server-side).
           if (!uploadedFile.format && item.ext) {
             uploadedFile.format = item.ext.toUpperCase();
           }
+          uploadedFile.title = String(item.fileName || uploadedFile.title).replace(/\.[^.]+$/, "");
           state.recentlyUploaded.unshift(uploadedFile);
         }
       } catch (err) {
@@ -2020,6 +2068,7 @@
     closeUploadBtn.disabled = false;
     compressionMode.disabled = false;
     uploadTagInput.disabled = false;
+    if (uploadDateInput) uploadDateInput.disabled = false;
 
     if (uploadedCount > 0) {
       state.updatedAt = new Date().toISOString();
@@ -2043,6 +2092,15 @@
 
   // Upload events
   uploadBtn.addEventListener("click", openUploadModal);
+  if (closeUploadDeptBtn) closeUploadDeptBtn.addEventListener("click", closeAllUploadDialogs);
+  if (uploadDeptModal) {
+    uploadDeptModal.addEventListener("click", (event) => {
+      if (event.target === uploadDeptModal) closeAllUploadDialogs();
+    });
+  }
+  uploadDeptBtns.forEach((btn) => {
+    btn.addEventListener("click", () => proceedWithUploadDept(btn.dataset.uploadDept));
+  });
   closeUploadBtn.addEventListener("click", closeUploadModal);
   cancelUploadBtn.addEventListener("click", closeUploadModal);
   uploadModal.addEventListener("click", (event) => {
@@ -2834,14 +2892,228 @@
     loadDirectory();
   }
 
+  /* ---------- Google-Style Live Search Dropdown (Direct Preview on Click) ---------- */
+  let searchDropdownActiveIdx = -1;
+
+  function buildSearchIndex() {
+    const items = [];
+    const seen = new Set();
+
+    const addItem = (item, contextLabel) => {
+      if (!item || typeof item !== "object") return;
+      const safeUrl = sanitizeExternalUrl(item.url);
+      if (!safeUrl) return;
+      const fileId = extractDriveFileId(item, safeUrl);
+      const dedupeKey = fileId || safeUrl;
+      if (seen.has(dedupeKey)) return;
+      seen.add(dedupeKey);
+
+      const fmt = String(item.format || "FILE").toUpperCase();
+      const previewUrl = buildPreviewUrl(safeUrl);
+      const downloadUrl = buildDownloadUrl(safeUrl);
+      const isTeachable = fmt === "PDF" || TEACHABLE_IMAGE_FORMATS.has(fmt);
+      const teachUrl =
+        isTeachable && fileId
+          ? `tutor.html?id=${encodeURIComponent(fileId)}&title=${encodeURIComponent(item.title || "Lecture Notes")}&format=${encodeURIComponent(fmt)}`
+          : "";
+      const meta = [contextLabel, item.tag, fmt, item.size].filter(Boolean).join(" · ");
+
+      items.push({
+        fileId,
+        title: String(item.title || "Untitled").trim(),
+        context: contextLabel,
+        format: fmt,
+        size: String(item.size || "").trim(),
+        tag: String(item.tag || "").trim(),
+        safeUrl,
+        previewUrl,
+        downloadUrl,
+        teachUrl,
+        meta,
+      });
+    };
+
+    (state.recentlyUploaded || []).forEach((it) => addItem(it, "Recently Uploaded"));
+    (state.syllabus || []).forEach((it) => addItem(it, "Syllabus"));
+    (state.semesters || []).forEach((sem) => {
+      (sem.papers || []).forEach((paper) => {
+        const prefix = paper.code || sem.title || "";
+        (paper.notes || []).forEach((it) => addItem(it, `${prefix} · Notes`));
+        (paper.pyqs || []).forEach((it) => addItem(it, `${prefix} · PYQs`));
+      });
+    });
+
+    return items;
+  }
+
+  function closeSearchDropdown() {
+    if (!searchDropdown) return;
+    searchDropdown.hidden = true;
+    searchInput.setAttribute("aria-expanded", "false");
+    searchDropdownActiveIdx = -1;
+  }
+
+  function rankSearchMatch(item, rawQuery, terms) {
+    const titleLow = item.title.toLowerCase();
+    const normTitle = normalizeForSearch(item.title);
+    const compTitle = compactForSearch(item.title);
+    const hay = `${item.title} ${item.context} ${item.tag} ${item.format}`.toLowerCase();
+    const normHay = normalizeForSearch(hay);
+    const compHay = compactForSearch(hay);
+    const qLow = rawQuery.toLowerCase();
+    const qNorm = normalizeForSearch(rawQuery);
+    const qComp = compactForSearch(rawQuery);
+
+    const allOk = terms.every((t) => {
+      if (hay.includes(t)) return true;
+      const nt = normalizeForSearch(t);
+      if (nt && normHay.includes(nt)) return true;
+      const ct = compactForSearch(t);
+      return Boolean(ct && compHay.includes(ct));
+    });
+    if (!allOk) return -1;
+
+    // Higher score = better match (exact/prefix title matches ranked first like Google)
+    let score = 10;
+    if (titleLow === qLow || (qComp && compTitle === qComp)) score += 100;
+    else if (titleLow.startsWith(qLow) || (qNorm && normTitle.startsWith(qNorm))) score += 60;
+    else if (titleLow.includes(qLow) || (qComp && compTitle.includes(qComp))) score += 35;
+    terms.forEach((t) => {
+      if (titleLow.includes(t) || normTitle.includes(normalizeForSearch(t))) score += 12;
+    });
+    return score;
+  }
+
+  function renderSearchDropdown() {
+    if (!searchDropdown) return;
+    const rawQuery = state.query.trim();
+    if (!rawQuery || state.loading || state.error) {
+      closeSearchDropdown();
+      return;
+    }
+
+    const terms = rawQuery.toLowerCase().split(/\s+/).filter(Boolean);
+    const index = buildSearchIndex();
+    const ranked = index
+      .map((item) => ({ item, score: rankSearchMatch(item, rawQuery, terms) }))
+      .filter((entry) => entry.score > 0)
+      .sort((a, b) => b.score - a.score || a.item.title.localeCompare(b.item.title))
+      .slice(0, 8)
+      .map((entry) => entry.item);
+
+    searchDropdownActiveIdx = -1;
+    searchDropdown.hidden = false;
+    searchInput.setAttribute("aria-expanded", "true");
+
+    if (!ranked.length) {
+      searchDropdown.innerHTML = `<p class="search-dropdown-empty">No files matched "${escapeHtml(rawQuery)}"</p>`;
+      return;
+    }
+
+    searchDropdown.innerHTML = ranked
+      .map((it) => {
+        const badgeClass = getFileBadgeClass(it.format);
+        return `
+          <button
+            type="button"
+            class="search-dropdown-item"
+            role="option"
+            aria-selected="false"
+            data-dd-preview="true"
+            data-file-id="${escapeHtml(it.fileId)}"
+            data-preview-url="${escapeHtml(it.previewUrl)}"
+            data-view-url="${escapeHtml(it.safeUrl)}"
+            data-download-url="${escapeHtml(it.downloadUrl)}"
+            data-teach-url="${escapeHtml(it.teachUrl)}"
+            data-title="${escapeHtml(it.title)}"
+            data-format="${escapeHtml(it.format)}"
+            data-meta="${escapeHtml(it.meta)}"
+          >
+            <span class="file-type-badge ${badgeClass}" aria-hidden="true">${escapeHtml(it.format.slice(0, 4))}</span>
+            <span class="search-dropdown-info">
+              <span class="search-dropdown-title">${highlightText(it.title, rawQuery)}</span>
+              <span class="search-dropdown-meta">${escapeHtml(it.meta)}</span>
+            </span>
+            <span class="search-dropdown-action">${it.previewUrl ? "Preview" : "Open"}</span>
+          </button>
+        `;
+      })
+      .join("");
+  }
+
+  function setSearchDropdownActive(idx) {
+    if (!searchDropdown || searchDropdown.hidden) return;
+    const opts = Array.from(searchDropdown.querySelectorAll(".search-dropdown-item"));
+    if (!opts.length) {
+      searchDropdownActiveIdx = -1;
+      return;
+    }
+    searchDropdownActiveIdx = ((idx % opts.length) + opts.length) % opts.length;
+    opts.forEach((el, i) => {
+      const active = i === searchDropdownActiveIdx;
+      el.classList.toggle("is-active-opt", active);
+      el.setAttribute("aria-selected", String(active));
+      if (active) el.scrollIntoView({ block: "nearest" });
+    });
+  }
+
   searchInput.addEventListener("input", (event) => {
     state.query = event.target.value;
     render();
+    renderSearchDropdown();
+  });
+
+  searchInput.addEventListener("focus", () => {
+    if (state.query.trim()) renderSearchDropdown();
+  });
+
+  searchInput.addEventListener("keydown", (event) => {
+    if (!searchDropdown || searchDropdown.hidden) return;
+    if (event.key === "ArrowDown") {
+      event.preventDefault();
+      setSearchDropdownActive(searchDropdownActiveIdx + 1);
+    } else if (event.key === "ArrowUp") {
+      event.preventDefault();
+      setSearchDropdownActive(searchDropdownActiveIdx - 1);
+    } else if (event.key === "Enter") {
+      const opts = searchDropdown.querySelectorAll(".search-dropdown-item");
+      if (opts.length > 0) {
+        event.preventDefault();
+        const chosen = searchDropdownActiveIdx >= 0 ? opts[searchDropdownActiveIdx] : opts[0];
+        closeSearchDropdown();
+        if (chosen.dataset.previewUrl) openPreviewModal(chosen);
+        else if (chosen.dataset.viewUrl) window.open(chosen.dataset.viewUrl, "_blank", "noopener,noreferrer");
+      }
+    } else if (event.key === "Escape") {
+      closeSearchDropdown();
+    }
+  });
+
+  if (searchDropdown) {
+    searchDropdown.addEventListener("click", (event) => {
+      const itemBtn = event.target.closest("[data-dd-preview]");
+      if (!itemBtn) return;
+      event.preventDefault();
+      closeSearchDropdown();
+      if (itemBtn.dataset.previewUrl) {
+        openPreviewModal(itemBtn);
+      } else if (itemBtn.dataset.viewUrl) {
+        window.open(itemBtn.dataset.viewUrl, "_blank", "noopener,noreferrer");
+      }
+    });
+  }
+
+  document.addEventListener("click", (event) => {
+    const wrap = searchInput.closest(".search-wrap");
+    if (wrap && searchDropdown && !searchDropdown.hidden && !wrap.contains(event.target)) {
+      closeSearchDropdown();
+    }
   });
 
   clearSearchBtn.addEventListener("click", () => {
     state.query = "";
     searchInput.value = "";
+    closeSearchDropdown();
     render();
     searchInput.focus();
   });
@@ -3171,10 +3443,23 @@
       const tile = event.target.closest("[data-sem-id]");
       if (!tile) return;
       const semId = tile.dataset.semId;
-      state.selectedSemesterId = state.selectedSemesterId === semId ? "" : semId;
+      // Clear active search so clicking a semester always clearly reveals that semester's papers
+      if (state.query) {
+        state.query = "";
+        searchInput.value = "";
+        closeSearchDropdown();
+      }
+      const nextSelected = state.selectedSemesterId === semId ? "" : semId;
+      state.selectedSemesterId = nextSelected;
+      state.expandedKey = "";
       render();
-      if (state.selectedSemesterId) {
-        directoryRoot.scrollIntoView({ behavior: "smooth", block: "start" });
+      if (nextSelected) {
+        requestAnimationFrame(() => {
+          const target = document.getElementById(`sem-${encodeURIComponent(nextSelected)}`) || directoryRoot;
+          if (target) {
+            target.scrollIntoView({ behavior: "smooth", block: "start" });
+          }
+        });
       }
     });
   }
@@ -3182,6 +3467,7 @@
   if (showAllSemBtn) {
     showAllSemBtn.addEventListener("click", () => {
       state.selectedSemesterId = "";
+      state.expandedKey = "";
       render();
     });
   }
@@ -3228,8 +3514,8 @@
     }
 
     if (card) {
-      if (state.collapsed.has(key)) {
-        state.collapsed.delete(key);
+      if (state.expandedKey !== key) {
+        state.expandedKey = key;
         render();
         card = document.getElementById(`paper-${encodeURIComponent(key)}`);
       }
@@ -3246,12 +3532,17 @@
     if (toggleBtn) {
       const key = toggleBtn.dataset.toggleKey;
       if (state.query.trim()) return;
-      if (state.collapsed.has(key)) {
-        state.collapsed.delete(key);
-      } else {
-        state.collapsed.add(key);
-      }
+      const opening = state.expandedKey !== key;
+      state.expandedKey = opening ? key : "";
       render();
+      if (opening) {
+        const openedCard = document.getElementById(`paper-${encodeURIComponent(key)}`);
+        if (openedCard) {
+          requestAnimationFrame(() => {
+            openedCard.scrollIntoView({ behavior: "smooth", block: "nearest" });
+          });
+        }
+      }
       return;
     }
 
@@ -3271,6 +3562,10 @@
       }
       if (!previewModal.hidden) {
         closePreviewModal();
+        return;
+      }
+      if (uploadDeptModal && !uploadDeptModal.hidden) {
+        closeAllUploadDialogs();
         return;
       }
       if (!uploadModal.hidden) {
@@ -3311,9 +3606,74 @@
     }
   });
 
+  function initOpticEnhancements() {
+    const scrollToExplore = (event) => {
+      if (event) event.preventDefault();
+      const target =
+        (!semestersNavSection.hidden && semestersNavSection) ||
+        (!recentSection.hidden && recentSection) ||
+        directoryRoot;
+      if (target && typeof target.scrollIntoView === "function") {
+        target.scrollIntoView({ behavior: "smooth", block: "start" });
+      }
+    };
+
+    const heroExploreCta = document.getElementById("heroExploreCta");
+    const scrollExploreBtn = document.getElementById("scrollExploreBtn");
+    if (heroExploreCta) heroExploreCta.addEventListener("click", scrollToExplore);
+    if (scrollExploreBtn) scrollExploreBtn.addEventListener("click", scrollToExplore);
+
+    // Subtle GPU-only scroll reveal for sections (respects prefers-reduced-motion)
+    if (
+      "IntersectionObserver" in window &&
+      !(window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches)
+    ) {
+      const revealTargets = Array.from(document.querySelectorAll(".optic-section, .toolbar"));
+      const revealIfNear = () => {
+        const vh = window.innerHeight || 800;
+        revealTargets.forEach((el) => {
+          if (el.classList.contains("is-revealed")) return;
+          const rect = el.getBoundingClientRect();
+          if (rect.top < vh + 80) {
+            el.classList.add("is-revealed");
+          }
+        });
+      };
+      const observer = new IntersectionObserver(
+        (entries) => {
+          entries.forEach((entry) => {
+            if (entry.isIntersecting) {
+              entry.target.classList.add("is-revealed");
+              observer.unobserve(entry.target);
+            }
+          });
+        },
+        { threshold: 0.04, rootMargin: "0px 0px -20px 0px" }
+      );
+      revealTargets.forEach((el) => {
+        el.classList.add("optic-reveal");
+        observer.observe(el);
+      });
+      // Safety net for End-key jumps, deep links, and dynamically unhidden sections
+      let rafPending = false;
+      const onScrollCheck = () => {
+        if (rafPending) return;
+        rafPending = true;
+        requestAnimationFrame(() => {
+          rafPending = false;
+          revealIfNear();
+        });
+      };
+      window.addEventListener("scroll", onScrollCheck, { passive: true });
+      window.addEventListener("resize", onScrollCheck, { passive: true });
+      setTimeout(revealIfNear, 600);
+    }
+  }
+
   initTheme();
   syncSettingsUi();
   initPwaInstall();
   initNewNotesNotifications();
+  initOpticEnhancements();
   init();
 })();

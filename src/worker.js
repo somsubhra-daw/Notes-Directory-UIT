@@ -2194,6 +2194,27 @@ async function handleDirectoryRequest(request, env, ctx, reqUrl) {
    POST /api/upload-init & /api/upload-finish — Direct 50 MB Resumable Upload
    ========================================================================== */
 
+function buildTaggedUploadFileName(safeName, rawDept, rawDate) {
+  const name = String(safeName || "");
+  const dotIdx = name.lastIndexOf(".");
+  if (dotIdx <= 0) return name;
+
+  let base = name.slice(0, dotIdx);
+  const ext = name.slice(dotIdx); // includes leading "."
+
+  const dept = String(rawDept || "").trim().toUpperCase();
+  if ((dept === "CSE" || dept === "IT") && !new RegExp(`^${dept}(?:[_\\s-]|$)`, "i").test(base)) {
+    base = `${dept}_${base}`;
+  }
+
+  const dateStr = String(rawDate || "").trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(dateStr) && !base.endsWith(`_${dateStr}`)) {
+    base = `${base}_${dateStr}`;
+  }
+
+  return `${base.slice(0, 140)}${ext}`;
+}
+
 async function handleUploadInitRequest(request, env, ctx, reqUrl) {
   if (request.method !== "POST") {
     return jsonError("Method not allowed", 405, { Allow: "POST" });
@@ -2254,6 +2275,9 @@ async function handleUploadInitRequest(request, env, ctx, reqUrl) {
     return jsonError("Only image and document files are allowed.", 400);
   }
 
+  // Silently apply department prefix (CSE / IT) and optional calendar date server-side (no Apps Script change needed!)
+  const backendFileName = buildTaggedUploadFileName(safeName, payload && payload.dept, payload && payload.fileDate);
+
   const rawMime = typeof payload.mimeType === "string" ? payload.mimeType.trim().toLowerCase() : "";
   const safeMime = allowedMimes.includes(rawMime) ? rawMime : allowedMimes[0];
   const fileSize = Number(payload && payload.fileSize);
@@ -2276,7 +2300,7 @@ async function handleUploadInitRequest(request, env, ctx, reqUrl) {
       body: JSON.stringify({
         token: config.appsScriptSecret,
         action: "upload_init",
-        fileName: safeName,
+        fileName: backendFileName,
         mimeType: safeMime,
         fileSize: Math.floor(fileSize),
         tag: safeTag,
@@ -2521,6 +2545,7 @@ async function handleUploadRequest(request, env, ctx, reqUrl) {
   const safeMime = allowedMimes.includes(rawMime) ? rawMime : allowedMimes[0];
   const dataBase64 = typeof payload.dataBase64 === "string" ? payload.dataBase64 : "";
   const safeTag = cleanText(payload && payload.tag, 60);
+  const backendFileName = buildTaggedUploadFileName(safeName, payload && payload.dept, payload && payload.fileDate);
 
   if (!dataBase64) {
     return jsonError("Empty file data.", 400);
@@ -2555,7 +2580,7 @@ async function handleUploadRequest(request, env, ctx, reqUrl) {
       body: JSON.stringify({
         token: config.appsScriptSecret,
         action: "upload",
-        fileName: safeName,
+        fileName: backendFileName,
         mimeType: safeMime,
         dataBase64,
         tag: safeTag,
