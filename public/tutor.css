@@ -20,10 +20,10 @@ html:has(.tutor-body) {
   position: fixed;
   inset: 0;
   width: 100%;
-  height: 100vh;
+  height: 100%;
   height: 100dvh;
   min-height: 0;
-  max-height: 100dvh;
+  max-height: 100%;
   overflow: hidden;
   overscroll-behavior: none;
   display: flex;
@@ -858,9 +858,10 @@ html:has(.tutor-body) {
    ========================================================================== */
 
 .tutor-body {
+  height: 100%;
   height: 100dvh;
   min-height: 0;
-  max-height: 100dvh;
+  max-height: 100%;
 }
 
 .tutor-header {
@@ -1799,7 +1800,7 @@ html:has(.tutor-body) {
 
   .pdf-stage,
   .tutor-workspace[data-active-tab="tutor"] .pdf-stage {
-    padding: 12px 10px calc(88px + env(safe-area-inset-bottom));
+    padding: 12px 10px calc(108px + env(safe-area-inset-bottom));
     overflow: auto;
     -webkit-overflow-scrolling: touch;
   }
@@ -1818,30 +1819,48 @@ html:has(.tutor-body) {
     display: none !important;
   }
 
-  /* Google Assistant-style Bottom Sheet */
+  /* Google Assistant-style Floating Dock (collapsed) -> Resizable Bottom Sheet (expanded) */
   .ai-pane,
   .tutor-workspace[data-active-tab="pdf"] .ai-pane,
   .tutor-workspace[data-active-tab="tutor"] .ai-pane {
     position: absolute !important;
-    left: 0;
-    right: 0;
-    bottom: 0;
+    left: 12px;
+    right: 12px;
+    bottom: calc(20px + env(safe-area-inset-bottom));
     z-index: 20;
     display: flex !important;
     flex-direction: column;
-    width: 100%;
-    height: var(--sheet-height, calc(68px + env(safe-area-inset-bottom)));
-    min-height: calc(68px + env(safe-area-inset-bottom));
-    max-height: calc(100% - 6px);
-    border-left: none;
-    border-top: 1px solid var(--accent-crimson-border);
-    border-radius: 22px 22px 0 0;
+    width: auto;
+    height: var(--sheet-height, 68px);
+    min-height: 68px;
+    max-height: calc(100% - 8px);
+    border: 1px solid var(--accent-crimson-border);
+    border-radius: 24px;
     background-color: var(--glass-bg-strong);
     backdrop-filter: blur(24px) saturate(140%);
     -webkit-backdrop-filter: blur(24px) saturate(140%);
-    box-shadow: 0 -10px 34px rgba(0, 0, 0, 0.58);
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.62);
     overflow: hidden;
-    transition: height 0.28s cubic-bezier(0.22, 1, 0.36, 1);
+    transition:
+      height 0.28s cubic-bezier(0.22, 1, 0.36, 1),
+      bottom 0.24s cubic-bezier(0.22, 1, 0.36, 1),
+      left 0.24s cubic-bezier(0.22, 1, 0.36, 1),
+      right 0.24s cubic-bezier(0.22, 1, 0.36, 1),
+      border-radius 0.24s cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  .tutor-workspace[data-sheet-state="expanded"] .ai-pane,
+  .tutor-workspace[data-sheet-state="expanded"][data-active-tab="pdf"] .ai-pane,
+  .tutor-workspace[data-sheet-state="expanded"][data-active-tab="tutor"] .ai-pane {
+    left: 0;
+    right: 0;
+    bottom: 0;
+    width: 100%;
+    border-left: none;
+    border-right: none;
+    border-bottom: none;
+    border-radius: 22px 22px 0 0;
+    box-shadow: 0 -10px 34px rgba(0, 0, 0, 0.58);
   }
 
   .ai-pane.is-dragging {
@@ -1877,9 +1896,9 @@ html:has(.tutor-body) {
 
   /* Text-only sleek peek bar tabs: AI Tutor | Videos */
   .panel-tabs {
-    padding: 0 14px calc(10px + env(safe-area-inset-bottom));
+    padding: 0 12px 10px;
     gap: 8px;
-    height: calc(46px + env(safe-area-inset-bottom));
+    height: 46px;
     align-items: center;
     justify-content: center;
     background-color: transparent;

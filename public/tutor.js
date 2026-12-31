@@ -450,7 +450,7 @@
         lastY = e.clientY;
         const nextH = Math.min(getMaxSheetHeight(), Math.max(SHEET_PEEK_PX, startH + dy));
         aiPane.style.setProperty("--sheet-height", `${Math.round(nextH)}px`);
-        if (nextH > SHEET_PEEK_PX + 24) {
+        if (nextH > SHEET_PEEK_PX + 14) {
           tutorWorkspace.dataset.sheetState = "expanded";
           if (sheetBackdrop) sheetBackdrop.hidden = false;
         }
