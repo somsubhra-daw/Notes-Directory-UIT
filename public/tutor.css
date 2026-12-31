@@ -1751,3 +1751,190 @@ html:has(.tutor-body) {
     -webkit-overflow-scrolling: touch;
   }
 }
+
+/* ==========================================================================
+   Google Assistant-Style Resizable Bottom Sheet (Small & Squeezed Screens <= 900px)
+   Full live PDF preview stays open behind; collapsed state shows ONLY
+   "AI Tutor" and "Videos" text tabs. Drag handle resizes smoothly!
+   ========================================================================== */
+
+.sheet-handle,
+.sheet-backdrop {
+  display: none;
+}
+
+.mobile-tabs {
+  display: none !important;
+}
+
+/* Hide AI Tutor / Videos icons inside tabs on small screens (text-only peek) */
+@media (max-width: 900px) {
+  .pane-resizer {
+    display: none !important;
+  }
+
+  .tutor-workspace {
+    position: relative;
+    display: block !important;
+    flex: 1;
+    min-height: 0;
+    overflow: hidden;
+  }
+
+  /* Live PDF preview always occupies full workspace underneath */
+  .pdf-pane,
+  .tutor-workspace[data-active-tab="tutor"] .pdf-pane,
+  .tutor-workspace[data-active-tab="pdf"] .pdf-pane {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    max-height: none;
+    flex: none;
+    display: flex !important;
+    flex-direction: column;
+    border-bottom: none;
+    z-index: 1;
+  }
+
+  .pdf-stage,
+  .tutor-workspace[data-active-tab="tutor"] .pdf-stage {
+    padding: 12px 10px calc(88px + env(safe-area-inset-bottom));
+    overflow: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .sheet-backdrop:not([hidden]) {
+    display: block;
+    position: absolute;
+    inset: 0;
+    z-index: 15;
+    background-color: rgba(11, 11, 11, 0.52);
+    backdrop-filter: blur(2px);
+    -webkit-backdrop-filter: blur(2px);
+  }
+
+  .sheet-backdrop[hidden] {
+    display: none !important;
+  }
+
+  /* Google Assistant-style Bottom Sheet */
+  .ai-pane,
+  .tutor-workspace[data-active-tab="pdf"] .ai-pane,
+  .tutor-workspace[data-active-tab="tutor"] .ai-pane {
+    position: absolute !important;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 20;
+    display: flex !important;
+    flex-direction: column;
+    width: 100%;
+    height: var(--sheet-height, calc(68px + env(safe-area-inset-bottom)));
+    min-height: calc(68px + env(safe-area-inset-bottom));
+    max-height: calc(100% - 6px);
+    border-left: none;
+    border-top: 1px solid var(--accent-crimson-border);
+    border-radius: 22px 22px 0 0;
+    background-color: var(--glass-bg-strong);
+    backdrop-filter: blur(24px) saturate(140%);
+    -webkit-backdrop-filter: blur(24px) saturate(140%);
+    box-shadow: 0 -10px 34px rgba(0, 0, 0, 0.58);
+    overflow: hidden;
+    transition: height 0.28s cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  .ai-pane.is-dragging {
+    transition: none !important;
+  }
+
+  /* Grabber handle */
+  .sheet-handle {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    height: 22px;
+    width: 100%;
+    flex-shrink: 0;
+    cursor: ns-resize;
+    touch-action: none;
+    user-select: none;
+  }
+
+  .sheet-grabber {
+    width: 42px;
+    height: 4px;
+    border-radius: 999px;
+    background-color: var(--border-strong);
+    transition: background-color 0.16s ease, width 0.16s ease;
+  }
+
+  .sheet-handle:active .sheet-grabber,
+  .ai-pane.is-dragging .sheet-grabber {
+    background-color: var(--accent-crimson);
+    width: 56px;
+  }
+
+  /* Text-only sleek peek bar tabs: AI Tutor | Videos */
+  .panel-tabs {
+    padding: 0 14px calc(10px + env(safe-area-inset-bottom));
+    gap: 8px;
+    height: calc(46px + env(safe-area-inset-bottom));
+    align-items: center;
+    justify-content: center;
+    background-color: transparent;
+    border-bottom: none;
+  }
+
+  .tutor-workspace[data-sheet-state="expanded"] .panel-tabs {
+    padding: 0 14px 10px;
+    height: 46px;
+    border-bottom: 1px solid var(--border);
+  }
+
+  .panel-tab-btn {
+    flex: 1;
+    max-width: 220px;
+    height: 34px;
+    padding: 0 12px;
+    border-radius: 999px;
+    font-size: 0.78rem;
+    font-weight: 400;
+    letter-spacing: 0.03em;
+    white-space: nowrap;
+    justify-content: center;
+    border: 1px solid var(--border);
+    background-color: var(--surface-subtle);
+    color: var(--text-secondary);
+  }
+
+  .panel-tab-btn svg {
+    display: none !important;
+  }
+
+  .tutor-workspace[data-sheet-state="collapsed"] .panel-tab-btn.is-active {
+    background-color: var(--surface-subtle) !important;
+    color: var(--text) !important;
+    border-color: var(--border) !important;
+  }
+
+  .tutor-workspace[data-sheet-state="expanded"] .panel-tab-btn.is-active {
+    background-color: var(--accent-crimson) !important;
+    color: #F5F2ED !important;
+    border-color: var(--accent-crimson) !important;
+  }
+
+  /* When collapsed, hide ALL panel content so ONLY AI Tutor & Videos text show! */
+  .tutor-workspace[data-sheet-state="collapsed"] .offline-banner,
+  .tutor-workspace[data-sheet-state="collapsed"] .panel-view {
+    display: none !important;
+  }
+
+  .tutor-workspace[data-sheet-state="expanded"] .panel-view:not([hidden]) {
+    display: flex;
+    flex-direction: column;
+    flex: 1;
+    min-height: 0;
+    overflow: hidden;
+  }
+}

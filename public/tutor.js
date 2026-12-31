@@ -41,6 +41,9 @@
   const tutorSearchToggleBtn = document.getElementById("tutorSearchToggleBtn");
   const mobileTabBtns = Array.from(document.querySelectorAll(".mobile-tab-btn"));
   const tutorWorkspace = document.getElementById("tutorWorkspace");
+  const aiPane = document.getElementById("aiPane");
+  const sheetHandle = document.getElementById("sheetHandle");
+  const sheetBackdrop = document.getElementById("sheetBackdrop");
   const paneResizer = document.getElementById("paneResizer");
 
   const prevPageBtn = document.getElementById("prevPageBtn");
@@ -131,6 +134,9 @@
     conceptsCache: new Map(), // "note" | "page:<n>" -> { concepts, cached, scope, pageNum }
     activeConcept: "",
     pdfLoadPromise: null,
+    sheetExpanded: false,
+    sheetHeightPx: null,
+    sheetHistoryPushed: false,
   };
 
   const OFFLINE_AI_MSG = "Please turn on your internet connection to use AI Tutor.";
@@ -308,7 +314,189 @@
     }, 3000);
   }
 
-  /* ---------- Mobile Tabs ---------- */
+  /* ---------- Google Assistant-Style Bottom Sheet (<= 900px) ---------- */
+  const SHEET_MQ = window.matchMedia("(max-width: 900px)");
+  const SHEET_PEEK_PX = 68;
+
+  function isSheetMode() {
+    return SHEET_MQ.matches;
+  }
+
+  function getMaxSheetHeight() {
+    return Math.max(260, (tutorWorkspace ? tutorWorkspace.clientHeight : window.innerHeight - 60) - 8);
+  }
+
+  function getDefaultSheetHeight() {
+    const maxH = getMaxSheetHeight();
+    return Math.min(maxH, Math.max(280, Math.round(maxH * 0.62)));
+  }
+
+  function setSheetExpanded(expanded, { fromPopstate = false, heightPx = null } = {}) {
+    if (!tutorWorkspace || !aiPane) return;
+    if (!isSheetMode()) {
+      tutorWorkspace.dataset.sheetState = "collapsed";
+      aiPane.style.removeProperty("--sheet-height");
+      if (sheetBackdrop) sheetBackdrop.hidden = true;
+      state.sheetExpanded = false;
+      return;
+    }
+
+    if (expanded) {
+      const targetH = Math.min(
+        getMaxSheetHeight(),
+        Math.max(SHEET_PEEK_PX + 120, Math.round(heightPx || state.sheetHeightPx || getDefaultSheetHeight()))
+      );
+      state.sheetHeightPx = targetH;
+      state.sheetExpanded = true;
+      tutorWorkspace.dataset.sheetState = "expanded";
+      aiPane.style.setProperty("--sheet-height", `${targetH}px`);
+      if (sheetBackdrop) sheetBackdrop.hidden = false;
+
+      if (!state.sheetHistoryPushed) {
+        try {
+          window.history.pushState({ uitTutorSheet: true }, "");
+          state.sheetHistoryPushed = true;
+        } catch {
+          // Ignore history restriction edge cases
+        }
+      }
+    } else {
+      state.sheetExpanded = false;
+      tutorWorkspace.dataset.sheetState = "collapsed";
+      aiPane.style.removeProperty("--sheet-height");
+      if (sheetBackdrop) sheetBackdrop.hidden = true;
+
+      if (!fromPopstate && state.sheetHistoryPushed) {
+        state.sheetHistoryPushed = false;
+        try {
+          window.history.back();
+        } catch {
+          // Ignore
+        }
+      } else if (fromPopstate) {
+        state.sheetHistoryPushed = false;
+      }
+    }
+  }
+
+  function initBottomSheet() {
+    if (!tutorWorkspace || !aiPane) return;
+    tutorWorkspace.dataset.sheetState = "collapsed";
+
+    if (sheetBackdrop) {
+      sheetBackdrop.addEventListener("click", () => {
+        if (state.sheetExpanded) setSheetExpanded(false);
+      });
+    }
+
+    // Back button / mobile swipe-back gesture collapses the sheet FIRST instead of leaving page!
+    window.addEventListener("popstate", () => {
+      if (state.sheetExpanded && isSheetMode()) {
+        setSheetExpanded(false, { fromPopstate: true });
+      } else {
+        state.sheetHistoryPushed = false;
+      }
+    });
+
+    // Resize smoothly across desktop <-> squeezed/mobile breakpoint
+    const handleMqChange = () => {
+      if (!isSheetMode()) {
+        setSheetExpanded(false, { fromPopstate: true });
+      } else {
+        tutorWorkspace.dataset.sheetState = state.sheetExpanded ? "expanded" : "collapsed";
+        if (state.sheetExpanded) {
+          const clamped = Math.min(getMaxSheetHeight(), state.sheetHeightPx || getDefaultSheetHeight());
+          aiPane.style.setProperty("--sheet-height", `${clamped}px`);
+          if (sheetBackdrop) sheetBackdrop.hidden = false;
+        } else {
+          aiPane.style.removeProperty("--sheet-height");
+          if (sheetBackdrop) sheetBackdrop.hidden = true;
+        }
+      }
+      if (state.fileReady && state.zoomMode === "fit") {
+        renderCurrentPage();
+      }
+    };
+    if (SHEET_MQ.addEventListener) SHEET_MQ.addEventListener("change", handleMqChange);
+    else if (SHEET_MQ.addListener) SHEET_MQ.addListener(handleMqChange);
+
+    // Drag-to-resize handle (touch, mouse, pen)
+    if (sheetHandle) {
+      let dragging = false;
+      let startY = 0;
+      let startH = 0;
+      let lastY = 0;
+      let moved = false;
+
+      const onPointerDown = (e) => {
+        if (!isSheetMode()) return;
+        dragging = true;
+        moved = false;
+        startY = e.clientY;
+        lastY = e.clientY;
+        startH = aiPane.getBoundingClientRect().height;
+        aiPane.classList.add("is-dragging");
+        try {
+          sheetHandle.setPointerCapture(e.pointerId);
+        } catch {
+          // Ignore
+        }
+      };
+
+      const onPointerMove = (e) => {
+        if (!dragging) return;
+        const dy = startY - e.clientY;
+        if (Math.abs(dy) > 5) moved = true;
+        lastY = e.clientY;
+        const nextH = Math.min(getMaxSheetHeight(), Math.max(SHEET_PEEK_PX, startH + dy));
+        aiPane.style.setProperty("--sheet-height", `${Math.round(nextH)}px`);
+        if (nextH > SHEET_PEEK_PX + 24) {
+          tutorWorkspace.dataset.sheetState = "expanded";
+          if (sheetBackdrop) sheetBackdrop.hidden = false;
+        }
+      };
+
+      const onPointerEnd = () => {
+        if (!dragging) return;
+        dragging = false;
+        aiPane.classList.remove("is-dragging");
+
+        if (!moved) {
+          // Simple tap on handle toggles open/closed
+          setSheetExpanded(!state.sheetExpanded);
+          return;
+        }
+
+        const finalH = aiPane.getBoundingClientRect().height;
+        const delta = startY - lastY;
+        if (finalH < SHEET_PEEK_PX + 80 || (delta < -110 && finalH < getDefaultSheetHeight() * 0.75)) {
+          setSheetExpanded(false);
+        } else {
+          setSheetExpanded(true, { heightPx: finalH });
+          if (state.activePanel === "videos" && !state.videosLoadedOnce) {
+            if (!navigator.onLine) renderOfflineVideosNotice();
+            else {
+              state.videosLoadedOnce = true;
+              runConceptVideoSearch("note");
+            }
+          }
+        }
+      };
+
+      sheetHandle.addEventListener("pointerdown", onPointerDown);
+      sheetHandle.addEventListener("pointermove", onPointerMove);
+      sheetHandle.addEventListener("pointerup", onPointerEnd);
+      sheetHandle.addEventListener("pointercancel", onPointerEnd);
+      sheetHandle.addEventListener("keydown", (e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          setSheetExpanded(!state.sheetExpanded);
+        }
+      });
+    }
+  }
+
+  /* ---------- Mobile Tabs (kept for compatibility) ---------- */
   mobileTabBtns.forEach((btn) => {
     btn.addEventListener("click", () => {
       const tab = btn.dataset.tab;
@@ -1136,14 +1324,9 @@
     const pageNum = state.currentPage;
     const msgs = getPageMessages(pageNum);
 
-    // Switch to Tutor tab automatically on mobile so student sees the answer immediately
-    if (window.matchMedia("(max-width: 860px)").matches) {
-      tutorWorkspace.dataset.activeTab = "tutor";
-      mobileTabBtns.forEach((b) => {
-        const active = b.dataset.tab === "tutor";
-        b.classList.toggle("is-active", active);
-        b.setAttribute("aria-pressed", String(active));
-      });
+    // Expand the bottom sheet automatically on small/squeezed screens so student sees the answer immediately
+    if (isSheetMode()) {
+      setSheetExpanded(true);
     }
 
     if (!navigator.onLine) {
@@ -1346,8 +1529,19 @@
       .slice(0, 60);
   }
 
-  function switchStudyPanel(panel) {
+  function switchStudyPanel(panel, { fromTabClick = false } = {}) {
     const target = panel === "videos" ? "videos" : "ai";
+
+    // On small/squeezed screens: tapping a tab slides the bottom sheet UP;
+    // tapping the already-active tab while expanded collapses it smoothly!
+    if (isSheetMode() && fromTabClick) {
+      if (state.sheetExpanded && state.activePanel === target) {
+        setSheetExpanded(false);
+        return;
+      }
+      setSheetExpanded(true);
+    }
+
     state.activePanel = target;
 
     panelTabBtns.forEach((btn) => {
@@ -1573,7 +1767,7 @@
 
   panelTabBtns.forEach((btn) => {
     btn.addEventListener("click", () => {
-      switchStudyPanel(btn.dataset.panel);
+      switchStudyPanel(btn.dataset.panel, { fromTabClick: true });
     });
   });
 
@@ -1920,6 +2114,7 @@
   initTheme();
   syncTutorSettingsUi();
   initResizer();
+  initBottomSheet();
   initNavbarNoteSearch();
   updateOnlineStatus();
   docTitle.textContent = titleParam;

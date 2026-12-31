@@ -157,8 +157,8 @@
     <button type="button" class="mobile-tab-btn" data-tab="tutor" aria-pressed="false">Tutor &amp; Videos</button>
   </nav>
 
-  <!-- Split-Screen Workspace -->
-  <main id="tutorWorkspace" class="tutor-workspace" data-active-tab="pdf">
+  <!-- Split-Screen Workspace (Desktop) / Full PDF + Bottom Sheet (Small / Squeezed Screens) -->
+  <main id="tutorWorkspace" class="tutor-workspace" data-active-tab="pdf" data-sheet-state="collapsed">
     <!-- Left Pane: PDF Viewer -->
     <section id="pdfPane" class="tutor-pane pdf-pane" aria-label="PDF Viewer">
       <div class="pdf-toolbar">
@@ -205,8 +205,15 @@
     <!-- Resizable Splitter (Desktop only) -->
     <div id="paneResizer" class="pane-resizer" role="separator" aria-orientation="vertical" aria-label="Resize PDF and Tutor panels" tabindex="0"></div>
 
-    <!-- Right Pane: AI Tutor & Related Videos -->
+    <!-- Dimmed backdrop shown behind expanded bottom sheet on small screens -->
+    <div id="sheetBackdrop" class="sheet-backdrop" hidden></div>
+
+    <!-- Right Pane (Desktop) / Resizable Bottom Sheet (Small & Squeezed Screens) -->
     <section id="aiPane" class="tutor-pane ai-pane" aria-label="AI Tutor and Videos Panel">
+      <!-- Drag-to-resize handle (Small / Squeezed Screens) -->
+      <div id="sheetHandle" class="sheet-handle" role="button" tabindex="0" aria-label="Drag to resize or tap to expand AI Tutor and Videos">
+        <span class="sheet-grabber" aria-hidden="true"></span>
+      </div>
       <!-- Panel Tab Toggle -->
       <div class="panel-tabs" role="tablist" aria-label="Study tools">
         <button type="button" class="panel-tab-btn is-active" data-panel="ai" role="tab" aria-selected="true" aria-controls="aiTabPanel">
