@@ -109,6 +109,7 @@
               aria-label="Filter items in current folder"
             />
             <div class="admin-action-group">
+              <button type="button" id="cloneStructureBtn" class="admin-btn admin-btn-ghost" hidden>Clone Structure</button>
               <button type="button" id="newFolderBtn" class="admin-btn admin-btn-outline" disabled>New Folder</button>
               <button type="button" id="uploadTriggerBtn" class="admin-btn admin-btn-primary" disabled>Upload Files</button>
               <input type="file" id="adminFileInput" multiple hidden accept=".pdf,.doc,.docx,.ppt,.pptx,.xls,.xlsx,.odt,.odp,.ods,.rtf,.txt,.md,.csv,.jpg,.jpeg,.png,.webp,.gif,.bmp,.tif,.tiff,.avif,.heic,.heif" />
@@ -207,6 +208,36 @@
         </div>
         <div id="auditList" class="admin-audit-list"></div>
       </section>
+    </div>
+  </div>
+
+  <!-- Modal: Clone Branch Folder Structure (Super Admin Only, zero .gs changes!) -->
+  <div id="cloneModal" class="admin-modal-backdrop" hidden>
+    <div class="admin-modal" role="dialog" aria-modal="true" aria-labelledby="cloneModalTitle">
+      <div class="admin-modal-head">
+        <h2 id="cloneModalTitle" class="admin-modal-title">Clone Folder Structure</h2>
+        <button type="button" class="admin-btn admin-btn-ghost admin-btn-sm" data-close-modal="cloneModal">Close</button>
+      </div>
+      <p class="admin-card-sub">Mirrors folders only (no files copied, skips folders that already exist) directly into Google Drive.</p>
+      <form id="cloneModalForm" class="admin-modal-form">
+        <div class="admin-field">
+          <label for="cloneSourceSelect" class="admin-label">Copy Structure From</label>
+          <select id="cloneSourceSelect" class="admin-select" required></select>
+        </div>
+        <div class="admin-field">
+          <label for="cloneTargetsInput" class="admin-label">Target Branch Folders (comma-separated)</label>
+          <input type="text" id="cloneTargetsInput" class="admin-input" value="IT, AEIE, CE, EE, ECE" required />
+        </div>
+        <label class="admin-perm-chip">
+          <input type="checkbox" id="cloneAllDepthsCheck" checked />
+          <span>Copy full subfolder tree (Semesters → Subjects → Notes/PYQs)</span>
+        </label>
+        <div id="cloneProgressBox" class="admin-alert admin-alert-info" hidden></div>
+        <div class="admin-modal-foot">
+          <button type="button" class="admin-btn admin-btn-outline" data-close-modal="cloneModal">Cancel</button>
+          <button type="submit" id="cloneStartBtn" class="admin-btn admin-btn-primary">Start Clone</button>
+        </div>
+      </form>
     </div>
   </div>
 

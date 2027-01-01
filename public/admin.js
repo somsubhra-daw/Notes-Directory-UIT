@@ -375,6 +375,7 @@
     const canWriteHere = Boolean(state.currentFolderId) || isSuper;
 
     // Can create folders / upload directly inside an open folder (Super Admin can also create root folders)
+    el("cloneStructureBtn").hidden = !(isSuper && state.currentFolderId === null);
     el("newFolderBtn").disabled = !canWriteHere;
     el("uploadTriggerBtn").disabled = !state.currentFolderId;
     el("adminDropZone").hidden = !state.currentFolderId;
@@ -531,6 +532,138 @@
   el("driveRefreshBtn").addEventListener("click", () => {
     if (state.currentFolderId) openFolder(state.currentFolderId);
     else loadRootFolders();
+  });
+
+  /* ---------- Super Admin: Clone Branch Folder Structure (no .gs changes!) ---------- */
+  let cloneRunning = false;
+
+  el("cloneStructureBtn").addEventListener("click", () => {
+    const select = el("cloneSourceSelect");
+    select.replaceChildren();
+    const candidates = state.rootFolders.filter((f) => !f.isSpecial);
+    const list = candidates.length > 0 ? candidates : state.rootFolders;
+    list.forEach((f) => {
+      const opt = document.createElement("option");
+      opt.value = f.id;
+      opt.textContent = f.name;
+      if (f.name.trim().toUpperCase() === "CSE") opt.selected = true;
+      select.appendChild(opt);
+    });
+    el("cloneTargetsInput").value = "IT, AEIE, CE, EE, ECE";
+    el("cloneProgressBox").hidden = true;
+    el("cloneProgressBox").textContent = "";
+    openModal("cloneModal");
+  });
+
+  function setCloneProgress(msg) {
+    const box = el("cloneProgressBox");
+    box.textContent = msg;
+    box.hidden = !msg;
+  }
+
+  async function ensureChildFolderClient(parentId, existingMap, name, description, stats) {
+    const key = name.trim().toLowerCase();
+    if (existingMap.has(key)) {
+      stats.skipped += 1;
+      return existingMap.get(key);
+    }
+    const created = await api("/api/admin/folders", {
+      method: "POST",
+      body: { parentId, name: name.trim(), description: (description || "").trim() },
+    });
+    stats.created += 1;
+    existingMap.set(key, created.folder);
+    return created.folder;
+  }
+
+  async function mirrorFolderTreeClient(sourceId, targetId, depth, maxDepth, stats, label) {
+    if (depth > maxDepth) return;
+    const [srcData, dstData] = await Promise.all([
+      api(`/api/admin/folders?id=${encodeURIComponent(sourceId)}`),
+      api(`/api/admin/folders?id=${encodeURIComponent(targetId)}`),
+    ]);
+    const existingMap = new Map();
+    (dstData.folders || []).forEach((f) => {
+      existingMap.set(f.name.trim().toLowerCase(), f);
+    });
+
+    const children = srcData.folders || [];
+    for (const srcSub of children) {
+      setCloneProgress(
+        `Syncing ${label} → ${srcSub.name} (${stats.created} created, ${stats.skipped} skipped)…`
+      );
+      const dstSub = await ensureChildFolderClient(
+        targetId,
+        existingMap,
+        srcSub.name,
+        srcSub.description || "",
+        stats
+      );
+      if (depth < maxDepth) {
+        await mirrorFolderTreeClient(
+          srcSub.id,
+          dstSub.id,
+          depth + 1,
+          maxDepth,
+          stats,
+          `${label} / ${srcSub.name}`
+        );
+      }
+    }
+  }
+
+  el("cloneModalForm").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    if (cloneRunning) return;
+    const sourceId = el("cloneSourceSelect").value;
+    const sourceName =
+      (el("cloneSourceSelect").selectedOptions[0] &&
+        el("cloneSourceSelect").selectedOptions[0].textContent) ||
+      "CSE";
+    const targets = el("cloneTargetsInput")
+      .value.split(",")
+      .map((s) => s.trim())
+      .filter((s) => s && s.toLowerCase() !== sourceName.trim().toLowerCase());
+
+    if (!sourceId || targets.length === 0) {
+      setCloneProgress("Enter at least one target branch name different from the source folder.");
+      return;
+    }
+
+    const maxDepth = el("cloneAllDepthsCheck").checked ? 6 : 1;
+    const btn = el("cloneStartBtn");
+    cloneRunning = true;
+    btn.disabled = true;
+    const stats = { created: 0, skipped: 0 };
+
+    try {
+      const rootInfo = await api("/api/admin/folders/root");
+      const rootId = rootInfo.rootId;
+      if (!rootId) throw new Error("Super Admin root ID unavailable.");
+
+      const existingRoot = new Map();
+      (rootInfo.folders || []).forEach((f) => {
+        existingRoot.set(f.name.trim().toLowerCase(), f);
+      });
+
+      for (const branch of targets) {
+        setCloneProgress(`Preparing branch ${branch} (${stats.created} created, ${stats.skipped} skipped)…`);
+        const branchFolder = await ensureChildFolderClient(rootId, existingRoot, branch, "", stats);
+        await mirrorFolderTreeClient(sourceId, branchFolder.id, 1, maxDepth, stats, branch);
+      }
+
+      setCloneProgress(
+        `Done! Synced ${targets.join(", ")} from ${sourceName}. Created ${stats.created} folder(s), skipped ${stats.skipped} existing.`
+      );
+      showToast(`Created ${stats.created} folders across ${targets.length} branch(es)!`);
+      await loadRootFolders();
+    } catch (err) {
+      setCloneProgress(`Stopped: ${err.message || "Error occurred."} (${stats.created} created so far — safe to re-run!)`);
+      showToast(err.message || "Clone failed.", true);
+    } finally {
+      cloneRunning = false;
+      btn.disabled = false;
+    }
   });
 
   /* ---------- Create / Rename Folder & File ---------- */
