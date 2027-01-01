@@ -8,8 +8,19 @@
 (() => {
   "use strict";
 
-  const MAX_UPLOAD_BYTES = 50 * 1024 * 1024;
+  const TARGET_COMPRESS_BYTES = 1024 * 1024; // 1 MB strict primary target
+  const HARD_MAX_UPLOAD_BYTES = 10 * 1024 * 1024; // 10 MB hard cap after quality-retained compression
+  const MAX_RAW_SELECT_BYTES = 50 * 1024 * 1024; // Accept raw inputs up to 50 MB for auto-compression
   const MAX_BATCH_FILES = 10;
+
+  const PDFJS_URL = "https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.min.js";
+  const PDFJS_WORKER_URL = "https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.worker.min.js";
+  const PDFLIB_URL = "https://cdn.jsdelivr.net/npm/pdf-lib@1.17.1/dist/pdf-lib.min.js";
+  const JSZIP_URL = "https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js";
+
+  const IMAGE_EXTS = new Set(["jpg", "jpeg", "png", "webp", "bmp", "tif", "tiff", "avif", "heic", "heif"]);
+  const OFFICE_ZIP_EXTS = new Set(["docx", "pptx", "xlsx", "odt", "odp", "ods"]);
+  const TEXT_EXTS = new Set(["txt", "md", "csv", "rtf"]);
 
   const state = {
     config: null,
@@ -139,6 +150,8 @@
       document.querySelectorAll(".admin-modal-backdrop").forEach((b) => {
         b.hidden = true;
       });
+      const pf = el("previewModalFrame");
+      if (pf) pf.src = "about:blank";
     }
   });
 
@@ -313,7 +326,12 @@
     btn.addEventListener("click", () => switchTab(btn.dataset.adminTab));
   });
 
-  /* ---------- Drive Manager ---------- */
+  /* ---------- Drive Manager + Instant SWR Cache & Prefetch ---------- */
+  const FOLDER_CACHE_TTL_MS = 5 * 60 * 1000;
+  const ROOT_CACHE_KEY = "__root__";
+  const folderCache = new Map(); // key -> { data, ts }
+  const inFlightFolders = new Map(); // key -> Promise
+
   function setDriveStatus(msg) {
     const b = el("driveStatusBanner");
     if (!msg) {
@@ -325,50 +343,197 @@
     b.hidden = false;
   }
 
-  async function loadRootFolders() {
-    setDriveStatus("Loading folders…");
+  function renderFolderSkeletons(count = 4) {
+    const fGrid = el("foldersGrid");
+    if (!fGrid) return;
+    fGrid.replaceChildren();
+    for (let i = 0; i < count; i++) {
+      fGrid.appendChild(node("div", "admin-skeleton-card"));
+    }
+  }
+
+  function saveSessionCache(key, data) {
     try {
-      const data = await api("/api/admin/folders/root");
-      state.rootFolders = data.folders || [];
-      state.currentFolderId = null;
-      state.currentFolderCanMutateSelf = false;
-      state.breadcrumbs = [{ id: null, name: data.rootName || "Root" }];
-      state.folders = state.rootFolders;
-      state.files = [];
-      state.filterQuery = "";
-      el("driveFilterInput").value = "";
-      setDriveStatus("");
-      renderDriveView();
-      renderRootPermissionCheckboxes();
+      sessionStorage.setItem(`uit_adm_fc_${key}`, JSON.stringify({ data, ts: Date.now() }));
+    } catch {
+      // Ignore quota errors
+    }
+  }
+
+  function readFolderCache(key) {
+    const mem = folderCache.get(key);
+    if (mem && Date.now() - mem.ts < FOLDER_CACHE_TTL_MS) return mem;
+    try {
+      const raw = sessionStorage.getItem(`uit_adm_fc_${key}`);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw);
+      if (parsed && parsed.data && Date.now() - Number(parsed.ts || 0) < FOLDER_CACHE_TTL_MS) {
+        folderCache.set(key, parsed);
+        return parsed;
+      }
+    } catch {
+      // Ignore
+    }
+    return null;
+  }
+
+  function invalidateFolderCache(key) {
+    if (key) {
+      folderCache.delete(key);
+      try {
+        sessionStorage.removeItem(`uit_adm_fc_${key}`);
+      } catch {
+        // Ignore
+      }
+      return;
+    }
+    folderCache.clear();
+    try {
+      Object.keys(sessionStorage)
+        .filter((k) => k.startsWith("uit_adm_fc_"))
+        .forEach((k) => sessionStorage.removeItem(k));
+    } catch {
+      // Ignore
+    }
+  }
+
+  function fetchFolderCached(folderId, { force = false } = {}) {
+    const key = folderId || ROOT_CACHE_KEY;
+    if (!force && inFlightFolders.has(key)) return inFlightFolders.get(key);
+    const url = folderId
+      ? `/api/admin/folders?id=${encodeURIComponent(folderId)}${force ? "&refresh=1" : ""}`
+      : `/api/admin/folders/root${force ? "?refresh=1" : ""}`;
+    const p = api(url)
+      .then((data) => {
+        const entry = { data, ts: Date.now() };
+        folderCache.set(key, entry);
+        saveSessionCache(key, data);
+        return data;
+      })
+      .finally(() => {
+        inFlightFolders.delete(key);
+      });
+    inFlightFolders.set(key, p);
+    return p;
+  }
+
+  function prefetchFolder(folderId) {
+    if (!folderId || readFolderCache(folderId) || inFlightFolders.has(folderId)) return;
+    fetchFolderCached(folderId).catch(() => {});
+  }
+
+  function applyRootData(data) {
+    state.rootFolders = data.folders || [];
+    state.currentFolderId = null;
+    state.currentFolderCanMutateSelf = false;
+    state.breadcrumbs = [{ id: null, name: data.rootName || "Root" }];
+    state.folders = state.rootFolders;
+    state.files = [];
+    state.filterQuery = "";
+    el("driveFilterInput").value = "";
+    setDriveStatus("");
+    renderDriveView();
+    renderRootPermissionCheckboxes();
+  }
+
+  function applyFolderData(folderId, data) {
+    state.currentFolderId = folderId;
+    state.currentFolderCanMutateSelf = Boolean(data.canMutateSelf);
+    const isSuper = state.user.role === "super_admin";
+    state.breadcrumbs = isSuper
+      ? [{ id: null, name: "Root" }, ...(data.breadcrumbs || []).slice(1)]
+      : [{ id: null, name: "Assigned" }, ...(data.breadcrumbs || [])];
+    state.folders = data.folders || [];
+    state.files = data.files || [];
+    state.filterQuery = "";
+    el("driveFilterInput").value = "";
+    setDriveStatus("");
+    renderDriveView();
+  }
+
+  async function loadRootFolders({ force = false } = {}) {
+    const cached = !force ? readFolderCache(ROOT_CACHE_KEY) : null;
+    if (cached) {
+      applyRootData(cached.data);
+      // Quietly revalidate in background if > 20s old
+      if (Date.now() - cached.ts > 20000) {
+        fetchFolderCached(null, { force: false })
+          .then((fresh) => {
+            if (state.currentFolderId === null) applyRootData(fresh);
+          })
+          .catch(() => {});
+      }
+      return;
+    }
+
+    setDriveStatus("");
+    renderFolderSkeletons(4);
+    try {
+      const data = await fetchFolderCached(null, { force });
+      applyRootData(data);
     } catch (err) {
       setDriveStatus(err.message || "Could not load root folders.");
     }
   }
 
-  async function openFolder(folderId) {
+  async function openFolder(folderId, { force = false } = {}) {
     if (!folderId) {
-      return loadRootFolders();
+      return loadRootFolders({ force });
     }
-    setDriveStatus("Opening folder…");
+    const cached = !force ? readFolderCache(folderId) : null;
+    if (cached) {
+      applyFolderData(folderId, cached.data);
+      // Quietly revalidate in background if > 20s old
+      if (Date.now() - cached.ts > 20000) {
+        fetchFolderCached(folderId, { force: false })
+          .then((fresh) => {
+            if (state.currentFolderId === folderId) applyFolderData(folderId, fresh);
+          })
+          .catch(() => {});
+      }
+      return;
+    }
+
+    setDriveStatus("");
+    renderFolderSkeletons(3);
     try {
-      const data = await api(`/api/admin/folders?id=${encodeURIComponent(folderId)}`);
-      state.currentFolderId = folderId;
-      state.currentFolderCanMutateSelf = Boolean(data.canMutateSelf);
-      const isSuper = state.user.role === "super_admin";
-      state.breadcrumbs = isSuper
-        ? [{ id: null, name: "Root" }, ...(data.breadcrumbs || []).slice(1)]
-        : [{ id: null, name: "Assigned" }, ...(data.breadcrumbs || [])];
-      state.folders = data.folders || [];
-      state.files = data.files || [];
-      state.filterQuery = "";
-      el("driveFilterInput").value = "";
-      setDriveStatus("");
-      renderDriveView();
+      const data = await fetchFolderCached(folderId, { force });
+      if (state.currentFolderId === null || state.currentFolderId === folderId || !cached) {
+        applyFolderData(folderId, data);
+      }
     } catch (err) {
       setDriveStatus(err.message || "Could not open folder.");
       showToast(err.message || "Could not open folder.", true);
     }
   }
+
+  function openFilePreview(file) {
+    if (!file || !file.id) {
+      if (file && file.url) window.open(file.url, "_blank", "noopener,noreferrer");
+      return;
+    }
+    el("previewModalTitle").textContent = file.name || "Preview";
+    const driveLink = el("previewModalDriveLink");
+    if (file.url) {
+      driveLink.href = file.url;
+      driveLink.hidden = false;
+    } else {
+      driveLink.hidden = true;
+    }
+    el("previewModalFrame").src = `https://drive.google.com/file/d/${encodeURIComponent(file.id)}/preview`;
+    openModal("previewModal");
+  }
+
+  if (el("previewModalCloseBtn")) {
+    el("previewModalCloseBtn").addEventListener("click", () => {
+      el("previewModalFrame").src = "about:blank";
+    });
+  }
+  el("previewModal").addEventListener("click", (e) => {
+    if (e.target === el("previewModal")) {
+      el("previewModalFrame").src = "about:blank";
+    }
+  });
 
   function renderDriveView() {
     const isSuper = state.user && state.user.role === "super_admin";
@@ -442,16 +607,25 @@
           meta.appendChild(node("span", "admin-tag-pill", "Main Folder"));
         }
         if (meta.childNodes.length > 0) openBtn.appendChild(meta);
-        openBtn.addEventListener("click", () => openFolder(folder.id));
+        openBtn.addEventListener("click", () => {
+          card.classList.add("is-opening");
+          openFolder(folder.id);
+        });
+        card.addEventListener("pointerenter", () => prefetchFolder(folder.id), { passive: true });
+        card.addEventListener("touchstart", () => prefetchFolder(folder.id), { passive: true });
         card.appendChild(openBtn);
 
         const actions = node("div", "admin-item-actions");
         const openAction = node("button", "admin-btn admin-btn-outline admin-btn-sm", "Open");
         openAction.type = "button";
-        openAction.addEventListener("click", () => openFolder(folder.id));
+        openAction.addEventListener("click", () => {
+          card.classList.add("is-opening");
+          openFolder(folder.id);
+        });
         actions.appendChild(openAction);
 
-        // Regular admins cannot edit/move/delete top-level assigned main folders!
+        // Regular admins can open/edit/move subfolders inside their branch,
+        // but ONLY Super Admins can remove/trash ANY folder!
         const canEditThisFolder = isSuper || state.currentFolderId !== null;
         if (canEditThisFolder) {
           const renameBtn = node("button", "admin-btn admin-btn-ghost admin-btn-sm", "Edit");
@@ -464,10 +638,12 @@
           moveBtn.addEventListener("click", () => openMoveModal("folder", folder));
           actions.appendChild(moveBtn);
 
-          const delBtn = node("button", "admin-btn admin-btn-ghost admin-btn-sm", "Trash");
-          delBtn.type = "button";
-          delBtn.addEventListener("click", () => openTrashModal("folder", folder));
-          actions.appendChild(delBtn);
+          if (isSuper) {
+            const delBtn = node("button", "admin-btn admin-btn-ghost admin-btn-sm", "Trash");
+            delBtn.type = "button";
+            delBtn.addEventListener("click", () => openTrashModal("folder", folder));
+            actions.appendChild(delBtn);
+          }
         }
         card.appendChild(actions);
         fGrid.appendChild(card);
@@ -486,7 +662,9 @@
     } else {
       visibleFiles.forEach((file) => {
         const row = node("div", "admin-file-row");
-        const main = node("div", "admin-file-main");
+        const main = node("button", "admin-file-main admin-file-open-link");
+        main.type = "button";
+        main.addEventListener("click", () => openFilePreview(file));
         main.appendChild(node("span", "admin-tag-pill is-crimson", file.format || "FILE"));
         const info = node("div", "admin-file-info");
         info.appendChild(node("div", "admin-file-name", file.name));
@@ -496,6 +674,11 @@
         row.appendChild(main);
 
         const actions = node("div", "admin-item-actions");
+        const previewBtn = node("button", "admin-btn admin-btn-primary admin-btn-sm", "Open");
+        previewBtn.type = "button";
+        previewBtn.addEventListener("click", () => openFilePreview(file));
+        actions.appendChild(previewBtn);
+
         if (file.url) {
           const viewLink = node("a", "admin-btn admin-btn-outline admin-btn-sm", "Drive");
           viewLink.href = file.url;
@@ -530,8 +713,9 @@
   });
 
   el("driveRefreshBtn").addEventListener("click", () => {
-    if (state.currentFolderId) openFolder(state.currentFolderId);
-    else loadRootFolders();
+    invalidateFolderCache(state.currentFolderId || ROOT_CACHE_KEY);
+    if (state.currentFolderId) openFolder(state.currentFolderId, { force: true });
+    else loadRootFolders({ force: true });
   });
 
   /* ---------- Super Admin: Clone Branch Folder Structure (no .gs changes!) ---------- */
@@ -722,8 +906,9 @@
         showToast(`Updated "${name}".`);
       }
       closeModal("folderModal");
-      if (state.currentFolderId) await openFolder(state.currentFolderId);
-      else await loadRootFolders();
+      invalidateFolderCache(state.currentFolderId || ROOT_CACHE_KEY);
+      if (state.currentFolderId) await openFolder(state.currentFolderId, { force: true });
+      else await loadRootFolders({ force: true });
     } catch (err) {
       showToast(err.message || "Operation failed.", true);
     } finally {
@@ -749,8 +934,9 @@
       });
       closeModal("trashModal");
       showToast(`Moved "${t.name}" to Trash.`);
-      if (state.currentFolderId) await openFolder(state.currentFolderId);
-      else await loadRootFolders();
+      invalidateFolderCache(state.currentFolderId || ROOT_CACHE_KEY);
+      if (state.currentFolderId) await openFolder(state.currentFolderId, { force: true });
+      else await loadRootFolders({ force: true });
     } catch (err) {
       showToast(err.message || "Failed to trash item.", true);
     } finally {
@@ -772,14 +958,16 @@
     list.replaceChildren(node("div", "admin-empty", "Loading…"));
     try {
       if (!folderId) {
-        const data = await api("/api/admin/folders/root");
+        const cached = readFolderCache(ROOT_CACHE_KEY);
+        const data = cached ? cached.data : await fetchFolderCached(null);
         state.moveCurrentId = state.user.role === "super_admin" ? data.rootId : null;
         state.moveBreadcrumbs = [{ id: null, name: data.rootName || "Root" }];
         state.moveFolders = (data.folders || []).filter(
           (f) => !(state.moveTarget && state.moveTarget.itemType === "folder" && f.id === state.moveTarget.id)
         );
       } else {
-        const data = await api(`/api/admin/folders?id=${encodeURIComponent(folderId)}`);
+        const cached = readFolderCache(folderId);
+        const data = cached ? cached.data : await fetchFolderCached(folderId);
         state.moveCurrentId = folderId;
         state.moveBreadcrumbs = [{ id: null, name: "Start" }, ...(data.breadcrumbs || [])];
         state.moveFolders = (data.folders || []).filter(
@@ -833,8 +1021,9 @@
       });
       closeModal("moveModal");
       showToast(`Moved "${state.moveTarget.name}".`);
-      if (state.currentFolderId) await openFolder(state.currentFolderId);
-      else await loadRootFolders();
+      invalidateFolderCache();
+      if (state.currentFolderId) await openFolder(state.currentFolderId, { force: true });
+      else await loadRootFolders({ force: true });
     } catch (err) {
       showToast(err.message || "Move failed.", true);
     } finally {
@@ -872,6 +1061,379 @@
     if (files.length > 0 && state.currentFolderId) queueAdminUploads(files);
   });
 
+  /* ---------- Strict Adaptive Auto-Compression Engine (Target <= 1 MB, Quality Retained <= 10 MB) ---------- */
+  const loadedScripts = new Map();
+  function loadExternalScript(url) {
+    if (loadedScripts.has(url)) return loadedScripts.get(url);
+    const p = new Promise((resolve, reject) => {
+      const s = document.createElement("script");
+      s.src = url;
+      s.async = true;
+      s.crossOrigin = "anonymous";
+      s.onload = () => resolve();
+      s.onerror = () => reject(new Error(`Failed to load compression library (${url}).`));
+      document.head.appendChild(s);
+    });
+    loadedScripts.set(url, p);
+    return p;
+  }
+
+  function getFileExt(name) {
+    const m = String(name || "").match(/\.([a-z0-9]+)$/i);
+    return m ? m[1].toLowerCase() : "";
+  }
+
+  function replaceFileExt(name, nextExt) {
+    const base = String(name || "file").replace(/\.[a-z0-9]+$/i, "") || "file";
+    return `${base}.${nextExt}`;
+  }
+
+  function canvasToBlob(canvas, mime, quality) {
+    return new Promise((resolve) => {
+      try {
+        canvas.toBlob((b) => resolve(b || null), mime, quality);
+      } catch {
+        resolve(null);
+      }
+    });
+  }
+
+  function decodeBitmapFromBlob(blob) {
+    if (typeof createImageBitmap === "function") {
+      return createImageBitmap(blob).catch(() => decodeImgElement(blob));
+    }
+    return decodeImgElement(blob);
+  }
+
+  function decodeImgElement(blob) {
+    return new Promise((resolve, reject) => {
+      const url = URL.createObjectURL(blob);
+      const img = new Image();
+      img.onload = () => {
+        URL.revokeObjectURL(url);
+        resolve(img);
+      };
+      img.onerror = () => {
+        URL.revokeObjectURL(url);
+        reject(new Error("Could not decode image."));
+      };
+      img.src = url;
+    });
+  }
+
+  function drawScaledToCanvas(source, maxEdge) {
+    const w = source.width || source.naturalWidth || 1;
+    const h = source.height || source.naturalHeight || 1;
+    const longest = Math.max(w, h);
+    const scale = longest > maxEdge ? maxEdge / longest : 1;
+    const outW = Math.max(1, Math.round(w * scale));
+    const outH = Math.max(1, Math.round(h * scale));
+    const canvas = document.createElement("canvas");
+    canvas.width = outW;
+    canvas.height = outH;
+    const ctx = canvas.getContext("2d", { alpha: false });
+    if (ctx) {
+      ctx.fillStyle = "#ffffff";
+      ctx.fillRect(0, 0, outW, outH);
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = "high";
+      ctx.drawImage(source, 0, 0, outW, outH);
+    }
+    return canvas;
+  }
+
+  function formatSavings(origBytes, nextBytes, note) {
+    if (nextBytes >= origBytes) return `Kept original (${formatBytes(origBytes)})`;
+    const pct = Math.max(1, Math.round((1 - nextBytes / origBytes) * 100));
+    return `${formatBytes(origBytes)} → ${formatBytes(nextBytes)} (−${pct}%${note ? ` · ${note}` : ""})`;
+  }
+
+  async function compressImageAdaptive(file, onStage) {
+    const origSize = file.size;
+    const ext = getFileExt(file.name);
+    const webSafe = ext === "jpg" || ext === "jpeg" || ext === "png" || ext === "webp";
+    if (origSize <= TARGET_COMPRESS_BYTES && webSafe) {
+      return { file, summary: `Optimal (${formatBytes(origSize)} ≤ 1 MB)` };
+    }
+
+    onStage("Analyzing image…");
+    let source;
+    try {
+      source = await decodeBitmapFromBlob(file);
+    } catch {
+      return { file, summary: `Kept original (${formatBytes(origSize)})` };
+    }
+
+    // Tier 1: Adaptive readable steps targeting <= 1 MB first
+    const tier1 = [
+      { maxEdge: 2200, quality: 0.78 },
+      { maxEdge: 1920, quality: 0.72 },
+      { maxEdge: 1680, quality: 0.66 },
+      { maxEdge: 1480, quality: 0.60 },
+      { maxEdge: 1280, quality: 0.56 },
+    ];
+    // Tier 2: Aggressive fallback if still > 1 MB (keeps text readable while minimizing size <= 10 MB)
+    const tier2 = [
+      { maxEdge: 1120, quality: 0.52 },
+      { maxEdge: 1024, quality: 0.48 },
+    ];
+
+    let bestBlob = null;
+    let bestExt = "webp";
+    let bestMime = "image/webp";
+
+    const tryPass = async (step, label) => {
+      onStage(`Compressing image (${label})…`);
+      const canvas = drawScaledToCanvas(source, step.maxEdge);
+      const webp = await canvasToBlob(canvas, "image/webp", step.quality);
+      const jpg = await canvasToBlob(canvas, "image/jpeg", step.quality);
+      const pick =
+        webp && (!jpg || webp.size <= jpg.size)
+          ? { blob: webp, ext: "webp", mime: "image/webp" }
+          : jpg
+            ? { blob: jpg, ext: "jpg", mime: "image/jpeg" }
+            : null;
+      if (pick && (!bestBlob || pick.blob.size < bestBlob.size)) {
+        bestBlob = pick.blob;
+        bestExt = pick.ext;
+        bestMime = pick.mime;
+      }
+      return pick && pick.blob.size <= TARGET_COMPRESS_BYTES;
+    };
+
+    let hitTarget = false;
+    for (const step of tier1) {
+      if (await tryPass(step, `${step.maxEdge}px q${Math.round(step.quality * 100)}`)) {
+        hitTarget = true;
+        break;
+      }
+    }
+    if (!hitTarget && (!bestBlob || bestBlob.size > HARD_MAX_UPLOAD_BYTES)) {
+      for (const step of tier2) {
+        if (await tryPass(step, `${step.maxEdge}px q${Math.round(step.quality * 100)}`)) {
+          hitTarget = true;
+          break;
+        }
+      }
+    }
+
+    // If source is huge PNG/TIFF/HEIC and best readable WebP is <= 10 MB, choose sharpest readable <= 10 MB
+    if (bestBlob && bestBlob.size < origSize) {
+      const outName = replaceFileExt(file.name, bestExt);
+      const outFile = new File([bestBlob], outName, { type: bestMime, lastModified: Date.now() });
+      const note = outFile.size <= TARGET_COMPRESS_BYTES ? "≤1 MB target" : "quality retained ≤10 MB";
+      return { file: outFile, summary: formatSavings(origSize, outFile.size, note) };
+    }
+    return { file, summary: `Optimal (${formatBytes(origSize)})` };
+  }
+
+  let pdfWorkerBlobUrl = "";
+  async function ensurePdfWorkerBlob() {
+    if (pdfWorkerBlobUrl) return pdfWorkerBlobUrl;
+    const resp = await fetch(PDFJS_WORKER_URL);
+    if (!resp.ok) throw new Error("Could not fetch PDF worker script.");
+    const text = await resp.text();
+    pdfWorkerBlobUrl = URL.createObjectURL(new Blob([text], { type: "application/javascript" }));
+    return pdfWorkerBlobUrl;
+  }
+
+  async function compressPdfAdaptive(file, onStage) {
+    const origSize = file.size;
+    if (origSize <= TARGET_COMPRESS_BYTES) {
+      return { file, summary: `Optimal (${formatBytes(origSize)} ≤ 1 MB)` };
+    }
+
+    onStage("Loading PDF compressor…");
+    await Promise.all([loadExternalScript(PDFJS_URL), loadExternalScript(PDFLIB_URL)]);
+    if (!window.pdfjsLib || !window.PDFLib) {
+      return { file, summary: `Compressor unavailable (${formatBytes(origSize)})` };
+    }
+    try {
+      window.pdfjsLib.GlobalWorkerOptions.workerSrc = await ensurePdfWorkerBlob();
+    } catch {
+      window.pdfjsLib.GlobalWorkerOptions.workerSrc = PDFJS_WORKER_URL;
+    }
+
+    const origBytes = new Uint8Array(await file.arrayBuffer());
+
+    // Pass 0: Fast lossless structural repack via pdf-lib (preserves selectable vector text!)
+    let bestBytes = origBytes;
+    let bestNote = "original";
+    try {
+      onStage("Optimizing PDF structure…");
+      const srcDoc = await window.PDFLib.PDFDocument.load(origBytes, { ignoreEncryption: true });
+      const repacked = await srcDoc.save({ useObjectStreams: true });
+      if (repacked && repacked.byteLength < bestBytes.byteLength) {
+        bestBytes = repacked;
+        bestNote = repacked.byteLength <= TARGET_COMPRESS_BYTES ? "lossless ≤1 MB" : "lossless";
+      }
+      if (bestBytes.byteLength <= TARGET_COMPRESS_BYTES) {
+        const out = new File([bestBytes], file.name, { type: "application/pdf", lastModified: Date.now() });
+        return { file: out, summary: formatSavings(origSize, out.size, bestNote) };
+      }
+    } catch {
+      // Encrypted/exotic PDF structure — proceed to render-compression
+    }
+
+    // Pass 1+: Adaptive DPI/quality page compression targeting <= 1 MB (or quality-retained <= 10 MB for big PDFs)
+    const pdfDoc = await window.pdfjsLib.getDocument({ data: origBytes.slice() }).promise;
+    const pageCount = pdfDoc.numPages || 1;
+
+    // Judgment budget: try <= 1 MB for short PDFs (<=12 pages). For dense multi-page PDFs,
+    // allow up to ~85 KB/page (capped strictly at 10 MB) so formulas & small text stay crisp!
+    const smartTargetBytes =
+      pageCount <= 12
+        ? TARGET_COMPRESS_BYTES
+        : Math.min(HARD_MAX_UPLOAD_BYTES, Math.max(TARGET_COMPRESS_BYTES, pageCount * 85 * 1024));
+
+    const profiles =
+      pageCount <= 12
+        ? [
+            { scale: 1.5, quality: 0.72, label: "balanced" },
+            { scale: 1.25, quality: 0.58, label: "compact" },
+            { scale: 1.05, quality: 0.46, label: "strict ≤1 MB" },
+          ]
+        : [
+            { scale: 1.35, quality: 0.64, label: "quality retained" },
+            { scale: 1.15, quality: 0.52, label: "compact" },
+            { scale: 0.95, quality: 0.42, label: "max safe" },
+          ];
+
+    for (const prof of profiles) {
+      const outDoc = await window.PDFLib.PDFDocument.create();
+      for (let p = 1; p <= pageCount; p++) {
+        onStage(`Compressing PDF page ${p}/${pageCount} (${prof.label})…`);
+        const page = await pdfDoc.getPage(p);
+        const vp = page.getViewport({ scale: prof.scale });
+        const canvas = document.createElement("canvas");
+        canvas.width = Math.max(1, Math.round(vp.width));
+        canvas.height = Math.max(1, Math.round(vp.height));
+        const ctx = canvas.getContext("2d", { alpha: false });
+        ctx.fillStyle = "#ffffff";
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        await page.render({ canvasContext: ctx, viewport: vp }).promise;
+
+        const jpgBlob = await canvasToBlob(canvas, "image/jpeg", prof.quality);
+        if (!jpgBlob) continue;
+        const jpgBytes = new Uint8Array(await jpgBlob.arrayBuffer());
+        const embedded = await outDoc.embedJpg(jpgBytes);
+        const baseVp = page.getViewport({ scale: 1 });
+        const outPage = outDoc.addPage([baseVp.width, baseVp.height]);
+        outPage.drawImage(embedded, { x: 0, y: 0, width: baseVp.width, height: baseVp.height });
+      }
+
+      const candidate = await outDoc.save({ useObjectStreams: true });
+      if (candidate && candidate.byteLength < bestBytes.byteLength) {
+        bestBytes = candidate;
+        bestNote =
+          candidate.byteLength <= TARGET_COMPRESS_BYTES
+            ? "≤1 MB target"
+            : candidate.byteLength <= HARD_MAX_UPLOAD_BYTES
+              ? "quality retained ≤10 MB"
+              : "compressed";
+      }
+      if (bestBytes.byteLength <= smartTargetBytes) {
+        break;
+      }
+    }
+
+    if (bestBytes !== origBytes && bestBytes.byteLength < origSize) {
+      const out = new File([bestBytes], file.name, { type: "application/pdf", lastModified: Date.now() });
+      return { file: out, summary: formatSavings(origSize, out.size, bestNote) };
+    }
+    return { file, summary: `Kept original (${formatBytes(origSize)})` };
+  }
+
+  async function compressOfficeZipAdaptive(file, onStage) {
+    const origSize = file.size;
+    if (origSize <= TARGET_COMPRESS_BYTES) {
+      return { file, summary: `Optimal (${formatBytes(origSize)} ≤ 1 MB)` };
+    }
+
+    onStage("Loading document compressor…");
+    await loadExternalScript(JSZIP_URL);
+    if (!window.JSZip) {
+      return { file, summary: `Compressor unavailable (${formatBytes(origSize)})` };
+    }
+
+    onStage("Optimizing embedded media…");
+    const zip = await window.JSZip.loadAsync(await file.arrayBuffer());
+    const entries = Object.keys(zip.files);
+    const maxEdge = origSize > 6 * 1024 * 1024 ? 1400 : 1800;
+    const jpgQuality = origSize > 6 * 1024 * 1024 ? 0.58 : 0.68;
+
+    let compressedCount = 0;
+    for (const entryPath of entries) {
+      const entry = zip.files[entryPath];
+      if (!entry || entry.dir) continue;
+      const lower = entryPath.toLowerCase();
+      const isJpg = /\.(jpe?g)$/.test(lower);
+      const isPng = /\.png$/.test(lower);
+      if (!isJpg && !isPng) continue;
+
+      const raw = await entry.async("uint8array");
+      if (raw.byteLength < 60 * 1024) continue; // skip tiny icons/logos
+
+      try {
+        const origMime = isJpg ? "image/jpeg" : "image/png";
+        const src = await decodeBitmapFromBlob(new Blob([raw], { type: origMime }));
+        const canvas = drawScaledToCanvas(src, maxEdge);
+        // Preserve EXACT original format & filename inside Office XML so zero corruption ever occurs!
+        const nextBlob = await canvasToBlob(canvas, origMime, isJpg ? jpgQuality : undefined);
+        if (nextBlob && nextBlob.size < raw.byteLength) {
+          zip.file(entryPath, await nextBlob.arrayBuffer(), { compression: "DEFLATE", compressionOptions: { level: 9 } });
+          compressedCount += 1;
+        }
+      } catch {
+        // Leave individual unreadable media untouched
+      }
+    }
+
+    onStage("Repacking document (DEFLATE-9)…");
+    const packed = await zip.generateAsync({
+      type: "blob",
+      compression: "DEFLATE",
+      compressionOptions: { level: 9 },
+      mimeType: file.type || "application/octet-stream",
+    });
+
+    if (packed && packed.size < origSize) {
+      const out = new File([packed], file.name, { type: file.type || "application/octet-stream", lastModified: Date.now() });
+      const note =
+        out.size <= TARGET_COMPRESS_BYTES
+          ? "≤1 MB target"
+          : `quality retained ≤10 MB${compressedCount ? `, ${compressedCount} img` : ""}`;
+      return { file: out, summary: formatSavings(origSize, out.size, note) };
+    }
+    return { file, summary: `Optimal (${formatBytes(origSize)})` };
+  }
+
+  async function compressTextAdaptive(file) {
+    if (file.size <= TARGET_COMPRESS_BYTES) {
+      return { file, summary: `Optimal (${formatBytes(file.size)} ≤ 1 MB)` };
+    }
+    const text = await file.text();
+    const compact = text.replace(/\r\n/g, "\n").replace(/[ \t]+$/gm, "").replace(/\n{4,}/g, "\n\n\n");
+    const blob = new Blob([compact], { type: file.type || "text/plain" });
+    if (blob.size < file.size) {
+      const out = new File([blob], file.name, { type: file.type || "text/plain", lastModified: Date.now() });
+      return { file: out, summary: formatSavings(file.size, out.size, out.size <= TARGET_COMPRESS_BYTES ? "≤1 MB target" : "trimmed") };
+    }
+    return { file, summary: `Optimal (${formatBytes(file.size)})` };
+  }
+
+  async function autoCompressFile(file, onStage) {
+    const ext = getFileExt(file.name);
+    if (IMAGE_EXTS.has(ext)) return compressImageAdaptive(file, onStage);
+    if (ext === "pdf") return compressPdfAdaptive(file, onStage);
+    if (OFFICE_ZIP_EXTS.has(ext)) return compressOfficeZipAdaptive(file, onStage);
+    if (TEXT_EXTS.has(ext)) return compressTextAdaptive(file);
+    return {
+      file,
+      summary: file.size <= TARGET_COMPRESS_BYTES ? `Optimal (${formatBytes(file.size)} ≤ 1 MB)` : `Original (${formatBytes(file.size)})`,
+    };
+  }
+
   async function queueAdminUploads(rawFiles) {
     if (!state.currentFolderId) {
       showToast("Open a folder first before uploading.", true);
@@ -887,11 +1449,12 @@
     const targetFolderId = state.currentFolderId;
     let uploadedAny = false;
 
-    for (const file of batch) {
+    for (const rawFile of batch) {
       const card = node("div", "admin-upload-item");
       const top = node("div", "admin-upload-item-top");
-      top.appendChild(node("span", "admin-upload-name", file.name));
-      const statusEl = node("span", "admin-file-meta", "Preparing…");
+      const nameEl = node("span", "admin-upload-name", rawFile.name);
+      top.appendChild(nameEl);
+      const statusEl = node("span", "admin-file-meta", "Analyzing…");
       top.appendChild(statusEl);
       const track = node("div", "admin-progress-track");
       const bar = node("div", "admin-progress-bar");
@@ -900,25 +1463,40 @@
       card.appendChild(track);
       queueEl.prepend(card);
 
-      if (file.size <= 0 || file.size > MAX_UPLOAD_BYTES) {
-        statusEl.textContent = "Skipped (max 50 MB)";
+      if (rawFile.size <= 0 || rawFile.size > MAX_RAW_SELECT_BYTES) {
+        statusEl.textContent = "Skipped (raw max 50 MB)";
         continue;
       }
 
       try {
+        // Strict Adaptive Auto-Compression (targets <= 1 MB, falls back smoothly up to <= 10 MB)
+        const result = await autoCompressFile(rawFile, (stageMsg) => {
+          statusEl.textContent = stageMsg;
+        });
+        const fileToUpload = result.file;
+        nameEl.textContent = fileToUpload.name;
+
+        if (fileToUpload.size > HARD_MAX_UPLOAD_BYTES) {
+          throw new Error(
+            `Still ${formatBytes(fileToUpload.size)} after auto-compression (strict max 10 MB). Split this file first.`
+          );
+        }
+
+        statusEl.textContent = `${result.summary} · Starting upload…`;
+
         const init = await api("/api/admin/upload-init", {
           method: "POST",
           body: {
             folderId: targetFolderId,
-            fileName: file.name,
-            mimeType: file.type || "application/octet-stream",
-            fileSize: file.size,
+            fileName: fileToUpload.name,
+            mimeType: fileToUpload.type || "application/octet-stream",
+            fileSize: fileToUpload.size,
           },
         });
 
-        const driveResp = await uploadViaResumableXhr(init.uploadUrl, file, init.mimeType, (pct) => {
+        const driveResp = await uploadViaResumableXhr(init.uploadUrl, fileToUpload, init.mimeType, (pct) => {
           bar.style.width = `${pct}%`;
-          statusEl.textContent = `${pct}% (${formatBytes(file.size)})`;
+          statusEl.textContent = `${result.summary} · ${pct}%`;
         });
 
         if (!driveResp || !driveResp.id) {
@@ -933,7 +1511,7 @@
 
         bar.style.width = "100%";
         bar.classList.add("is-done");
-        statusEl.textContent = "Uploaded";
+        statusEl.textContent = `Uploaded · ${result.summary}`;
         uploadedAny = true;
       } catch (err) {
         statusEl.textContent = `Error: ${err.message || "Failed"}`;
@@ -941,8 +1519,9 @@
     }
 
     if (uploadedAny && state.currentFolderId === targetFolderId) {
+      invalidateFolderCache(targetFolderId);
       showToast("Upload complete. Public directory cache refreshed.");
-      await openFolder(targetFolderId);
+      await openFolder(targetFolderId, { force: true });
     }
   }
 

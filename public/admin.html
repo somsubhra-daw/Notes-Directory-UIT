@@ -118,7 +118,7 @@
 
           <!-- Upload Dropzone (active when inside a writable folder) -->
           <div id="adminDropZone" class="admin-dropzone" hidden>
-            <span>Drop up to 10 files (max 50 MB each) to upload directly into <strong id="dropTargetName">this folder</strong></span>
+            <span>Drop up to 10 files to upload directly into <strong id="dropTargetName">this folder</strong> · <strong>Strict Auto-Compress ON</strong> (target ≤ 1 MB, quality retained up to 10 MB max)</span>
           </div>
 
           <!-- Upload Queue with Progress Bars -->
@@ -297,6 +297,20 @@
         <button type="button" class="admin-btn admin-btn-outline" data-close-modal="moveModal">Cancel</button>
         <button type="button" id="moveConfirmBtn" class="admin-btn admin-btn-primary">Move Here</button>
       </div>
+    </div>
+  </div>
+
+  <!-- Modal: Instant In-Page File Preview -->
+  <div id="previewModal" class="admin-modal-backdrop" hidden>
+    <div class="admin-modal admin-preview-modal" role="dialog" aria-modal="true" aria-labelledby="previewModalTitle">
+      <div class="admin-modal-head">
+        <h2 id="previewModalTitle" class="admin-modal-title">Preview</h2>
+        <div class="admin-action-group">
+          <a id="previewModalDriveLink" class="admin-btn admin-btn-outline admin-btn-sm" target="_blank" rel="noopener noreferrer">Open in Drive</a>
+          <button type="button" class="admin-btn admin-btn-ghost admin-btn-sm" data-close-modal="previewModal" id="previewModalCloseBtn">Close</button>
+        </div>
+      </div>
+      <iframe id="previewModalFrame" class="admin-preview-frame" title="File Preview" referrerpolicy="no-referrer"></iframe>
     </div>
   </div>
 

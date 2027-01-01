@@ -405,7 +405,12 @@
   cursor: pointer;
   text-decoration: none;
   white-space: nowrap;
-  transition: background-color 0.15s ease, border-color 0.15s ease, opacity 0.15s ease;
+  touch-action: manipulation;
+  transition: background-color 0.12s ease, border-color 0.12s ease, opacity 0.12s ease, transform 0.08s ease;
+}
+
+.admin-btn:active:not(:disabled) {
+  transform: scale(0.97);
 }
 
 .admin-btn:disabled {
@@ -666,11 +671,65 @@
   border-radius: 16px;
   border: 1px solid rgba(245, 242, 237, 0.14);
   background-color: var(--glass-bg);
-  transition: border-color 0.15s ease, background-color 0.15s ease;
+  touch-action: manipulation;
+  transition: border-color 0.12s ease, background-color 0.12s ease, transform 0.08s ease;
 }
 
 .admin-folder-card:hover {
   border-color: var(--accent-crimson-border);
+}
+
+.admin-folder-card.is-opening {
+  border-color: #8B0D1A;
+  opacity: 0.72;
+}
+
+.admin-skeleton-card {
+  height: 92px;
+  border-radius: 16px;
+  border: 1px solid rgba(245, 242, 237, 0.08);
+  background-color: rgba(245, 242, 237, 0.05);
+  animation: admin-pulse 1.1s ease-in-out infinite;
+}
+
+@keyframes admin-pulse {
+  0%, 100% { opacity: 0.45; }
+  50% { opacity: 0.85; }
+}
+
+.admin-file-open-link {
+  background: none;
+  border: none;
+  padding: 0;
+  text-align: left;
+  color: inherit;
+  cursor: pointer;
+  font: inherit;
+}
+
+.admin-file-open-link:hover .admin-file-name {
+  text-decoration: underline;
+  text-decoration-color: #8B0D1A;
+  text-underline-offset: 3px;
+}
+
+.admin-preview-modal {
+  max-width: min(980px, 96vw);
+  width: 96vw;
+  height: 86dvh;
+  max-height: 86dvh;
+  display: flex;
+  flex-direction: column;
+  padding: 14px 16px;
+}
+
+.admin-preview-frame {
+  flex: 1;
+  width: 100%;
+  min-height: 0;
+  border: 1px solid rgba(245, 242, 237, 0.14);
+  border-radius: 12px;
+  background-color: #0B0B0B;
 }
 
 .admin-folder-open-btn {

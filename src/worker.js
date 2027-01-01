@@ -302,7 +302,7 @@ async function handleWorkerRequest(request, env, ctx) {
       adminHeaders.set("Cross-Origin-Opener-Policy", "same-origin-allow-popups");
       adminHeaders.set(
         "Content-Security-Policy",
-        "default-src 'self'; script-src 'self' https://accounts.google.com; style-src 'self' 'unsafe-inline' https://accounts.google.com; font-src 'self'; img-src 'self' data: blob: https://lh3.googleusercontent.com; connect-src 'self' https://accounts.google.com https://www.googleapis.com; frame-src https://accounts.google.com; manifest-src 'self'; worker-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'; upgrade-insecure-requests"
+        "default-src 'self'; script-src 'self' https://accounts.google.com https://cdn.jsdelivr.net; style-src 'self' 'unsafe-inline' https://accounts.google.com; font-src 'self'; img-src 'self' data: blob: https://lh3.googleusercontent.com; connect-src 'self' https://accounts.google.com https://www.googleapis.com https://cdn.jsdelivr.net; frame-src https://accounts.google.com https://drive.google.com https://docs.google.com; manifest-src 'self'; worker-src 'self' blob: https://cdn.jsdelivr.net; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'; upgrade-insecure-requests"
       );
       return new Response(adminResp.body, {
         status: adminResp.status,
@@ -3739,9 +3739,71 @@ function hasFolderPermission(user, folderId, ancestorIds = [], { requireStrictAn
   return false;
 }
 
+const ADMIN_FOLDER_CACHE_TTL_SECONDS = 90;
+
+async function getAdminDriveCacheVer(reqUrl) {
+  try {
+    const resp = await caches.default.match(new Request(`${reqUrl.origin}/__admin_drive_ver`, { method: "GET" }));
+    if (resp) return (await resp.text()) || "0";
+  } catch {
+    // Ignore
+  }
+  return "0";
+}
+
+async function bumpAdminDriveCacheVer(reqUrl, ctx) {
+  const next = String(Date.now());
+  const putPromise = caches.default
+    .put(
+      new Request(`${reqUrl.origin}/__admin_drive_ver`, { method: "GET" }),
+      new Response(next, { headers: { "Cache-Control": "public, max-age=3600" } })
+    )
+    .catch(() => {});
+  if (ctx && typeof ctx.waitUntil === "function") ctx.waitUntil(putPromise);
+  else await putPromise;
+}
+
+async function fetchAdminDriveCached(env, reqUrl, ctx, cacheTag, payload, { bypass = false } = {}) {
+  const edgeCache = caches.default;
+  const ver = await getAdminDriveCacheVer(reqUrl);
+  const cacheKey = new Request(
+    `${reqUrl.origin}/__admin_drive_cache/${encodeURIComponent(ver)}/${encodeURIComponent(cacheTag)}`,
+    { method: "GET" }
+  );
+
+  if (!bypass) {
+    try {
+      const hit = await edgeCache.match(cacheKey);
+      if (hit) {
+        const data = await hit.json();
+        if (data && data.ok) return { data, cacheHit: true };
+      }
+    } catch {
+      // Fall through to Apps Script
+    }
+  }
+
+  const res = await callAdminAppsScript(env, payload);
+  if (res.error) return res;
+
+  const putPromise = edgeCache
+    .put(
+      cacheKey,
+      new Response(JSON.stringify(res.data), {
+        headers: {
+          "Content-Type": "application/json",
+          "Cache-Control": `public, max-age=${ADMIN_FOLDER_CACHE_TTL_SECONDS}`,
+        },
+      })
+    )
+    .catch(() => {});
+  if (ctx && typeof ctx.waitUntil === "function") ctx.waitUntil(putPromise);
+  return { data: res.data, cacheHit: false };
+}
+
 async function invalidateAllDirectoryCaches(env, ctx, reqUrl) {
   const edgeCache = caches.default;
-  const tasks = [];
+  const tasks = [bumpAdminDriveCacheVer(reqUrl, ctx)];
   const commonDepts = new Set(["CSE", "IT", "ECE", "EE", "CE", "ME", "AEIE"]);
 
   if (env.TUTOR_CACHE && typeof env.TUTOR_CACHE.list === "function") {
@@ -4197,7 +4259,15 @@ async function handleAdminApiRequest(request, env, ctx, reqUrl) {
 
   // 6. Drive Folder & File Management (both Super Admin & scoped Admin)
   if (path === "/api/admin/folders/root" && method === "GET") {
-    const res = await callAdminAppsScript(env, { action: "admin_list_root" });
+    const bypass = reqUrl.searchParams.get("refresh") === "1";
+    const res = await fetchAdminDriveCached(
+      env,
+      reqUrl,
+      ctx,
+      "root",
+      { action: "admin_list_root" },
+      { bypass }
+    );
     if (res.error) return jsonError(res.error, res.status);
 
     const allFolders = Array.isArray(res.data.folders) ? res.data.folders : [];
@@ -4219,7 +4289,15 @@ async function handleAdminApiRequest(request, env, ctx, reqUrl) {
     const folderId = cleanText(reqUrl.searchParams.get("id") || "", 80);
     if (!FILE_ID_REGEX.test(folderId)) return jsonError("Invalid folder ID.", 400);
 
-    const res = await callAdminAppsScript(env, { action: "admin_list_folder", folderId });
+    const bypass = reqUrl.searchParams.get("refresh") === "1";
+    const res = await fetchAdminDriveCached(
+      env,
+      reqUrl,
+      ctx,
+      `folder_${folderId}`,
+      { action: "admin_list_folder", folderId },
+      { bypass }
+    );
     if (res.error) return jsonError(res.error, res.status);
 
     const ancestorIds = Array.isArray(res.data.ancestorIds) ? res.data.ancestorIds : [];
@@ -4393,23 +4471,30 @@ async function handleAdminApiRequest(request, env, ctx, reqUrl) {
     });
     if (inspect.error) return jsonError(inspect.error, inspect.status);
 
+    // Trust Drive's actual itemType from AdminCode.gs so regular admins cannot spoof ?type=file on a folder!
+    const actualType = inspect.data.itemType === "file" ? "file" : "folder";
+    if (actualType === "folder" && user.role !== "super_admin") {
+      return jsonError("Only Super Admins can remove folders.", 403);
+    }
+
     if (!hasFolderPermission(user, itemId, inspect.data.ancestorIds, { requireStrictAncestor: true })) {
-      return jsonError("You can only delete subfolders and files inside your assigned folder.", 403);
+      return jsonError("You can only delete files inside your assigned folder.", 403);
     }
 
     const res = await callAdminAppsScript(env, {
       action: "admin_trash_item",
       itemId,
-      itemType,
+      itemType: actualType,
     });
     if (res.error) return jsonError(res.error, res.status);
 
-    await writeAdminAuditLog(env, user.email, "trash_item", itemType, itemId, res.data.name);
+    await writeAdminAuditLog(env, user.email, "trash_item", actualType, itemId, res.data.name);
     await invalidateAllDirectoryCaches(env, ctx, reqUrl);
     return jsonOk({ ok: true, itemId, name: res.data.name });
   }
 
   if (path === "/api/admin/upload-init" && method === "POST") {
+    const MAX_ADMIN_COMPRESSED_BYTES = 10 * 1024 * 1024; // 10 MB strict cap after auto-compression
     let body;
     try {
       body = JSON.parse(await request.text());
@@ -4426,8 +4511,8 @@ async function handleAdminApiRequest(request, env, ctx, reqUrl) {
     }
 
     const fileSize = Number(body && body.fileSize);
-    if (!Number.isFinite(fileSize) || fileSize <= 0 || fileSize > MAX_UPLOAD_BYTES) {
-      return jsonError("File must be between 1 byte and 50 MB.", 400);
+    if (!Number.isFinite(fileSize) || fileSize <= 0 || fileSize > MAX_ADMIN_COMPRESSED_BYTES) {
+      return jsonError("Compressed file must be between 1 byte and 10 MB.", 413);
     }
 
     const inspect = await callAdminAppsScript(env, {
