@@ -57,6 +57,15 @@ CREATE INDEX IF NOT EXISTS idx_sessions_email ON sessions(email);
 CREATE INDEX IF NOT EXISTS idx_sessions_exp ON sessions(expires_at);
 CREATE INDEX IF NOT EXISTS idx_audit_created ON audit_logs(created_at DESC);
 
+CREATE TABLE IF NOT EXISTS admin_owned_items (
+  item_id TEXT PRIMARY KEY,
+  item_type TEXT NOT NULL CHECK (item_type IN ('folder', 'file')),
+  owner_email TEXT NOT NULL,
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE INDEX IF NOT EXISTS idx_owned_email ON admin_owned_items(owner_email);
+
 -- Recommended: Seed your TWO Super Admins using the encrypted Cloudflare Worker secret
 -- BOOTSTRAP_SUPER_ADMIN_EMAILS (comma-separated, e.g. "first@gmail.com,second@gmail.com")
 -- so personal email addresses never sit in GitHub.

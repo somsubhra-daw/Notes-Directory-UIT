@@ -97,32 +97,21 @@
         <div class="admin-card admin-toolbar-card">
           <div class="admin-breadcrumbs-row">
             <nav id="adminBreadcrumbs" class="admin-breadcrumbs" aria-label="Folder path"></nav>
-            <button type="button" id="driveRefreshBtn" class="admin-btn admin-btn-ghost admin-btn-sm">Refresh</button>
-          </div>
-
-          <div class="admin-drive-actions">
-            <input
-              type="search"
-              id="driveFilterInput"
-              class="admin-input admin-search-input"
-              placeholder="Filter items in this folder…"
-              aria-label="Filter items in current folder"
-            />
-            <div class="admin-action-group">
-              <button type="button" id="cloneStructureBtn" class="admin-btn admin-btn-ghost" hidden>Clone Structure</button>
-              <button type="button" id="newFolderBtn" class="admin-btn admin-btn-outline" disabled>New Folder</button>
-              <button type="button" id="uploadTriggerBtn" class="admin-btn admin-btn-primary" disabled>Upload Files</button>
-              <input type="file" id="adminFileInput" multiple hidden accept=".pdf,.doc,.docx,.ppt,.pptx,.xls,.xlsx,.odt,.odp,.ods,.rtf,.txt,.md,.csv,.jpg,.jpeg,.png,.webp,.gif,.bmp,.tif,.tiff,.avif,.heic,.heif" />
+            <div class="admin-corner-actions">
+              <button type="button" id="cloneStructureBtn" class="admin-btn admin-btn-ghost admin-btn-sm" hidden>Clone</button>
+              <button type="button" id="newFolderBtn" class="admin-btn admin-btn-primary admin-btn-sm" disabled>+ Folder</button>
+              <button type="button" id="driveRefreshBtn" class="admin-btn admin-btn-ghost admin-btn-sm">Refresh</button>
             </div>
           </div>
 
-          <!-- Upload Dropzone (active when inside a writable folder) -->
-          <div id="adminDropZone" class="admin-dropzone" hidden>
-            <span>Drop up to 10 files to upload directly into <strong id="dropTargetName">this folder</strong> · <strong>Strict Auto-Compress ON</strong> (target ≤ 1 MB, quality retained up to 10 MB max)</span>
-          </div>
-
-          <!-- Upload Queue with Progress Bars -->
-          <div id="adminUploadQueue" class="admin-upload-queue" hidden></div>
+          <input
+            type="search"
+            id="driveFilterInput"
+            class="admin-input admin-search-input-compact"
+            placeholder="Filter folders & files…"
+            aria-label="Filter items in current folder"
+          />
+          <input type="file" id="adminFileInput" multiple hidden accept=".pdf,.doc,.docx,.ppt,.pptx,.xls,.xlsx,.odt,.odp,.ods,.rtf,.txt,.md,.csv,.jpg,.jpeg,.png,.webp,.gif,.bmp,.tif,.tiff,.avif,.heic,.heif" />
         </div>
 
         <div id="driveStatusBanner" class="admin-alert admin-alert-info" hidden></div>
@@ -136,12 +125,19 @@
           <div id="foldersGrid" class="admin-folders-grid"></div>
         </div>
 
-        <!-- Files Section -->
+        <!-- Files Section (includes sleek '+' Upload files here box when inside a folder) -->
         <div class="admin-section" id="filesSection" hidden>
           <div class="admin-section-head">
             <h2 class="admin-section-title">Files</h2>
             <span id="fileCountLabel" class="admin-count-pill">0</span>
           </div>
+          <div id="adminDropZone" class="admin-upload-plus-box" role="button" tabindex="0" aria-label="Upload files here" hidden>
+            <span class="admin-upload-plus-icon" aria-hidden="true">+</span>
+            <span class="admin-upload-plus-text">Upload files here</span>
+            <span class="admin-upload-plus-sub">Auto-compress target ≤ 1 MB (max 10 MB)</span>
+          </div>
+          <!-- Upload Queue with Progress Bars (shown directly below '+' box while uploading) -->
+          <div id="adminUploadQueue" class="admin-upload-queue" hidden></div>
           <div id="filesList" class="admin-files-list"></div>
         </div>
       </section>

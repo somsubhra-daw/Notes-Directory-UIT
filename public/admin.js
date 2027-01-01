@@ -282,7 +282,15 @@
     el("auditTabBtn").hidden = !isSuper;
     switchTab("drive");
 
-    await loadRootFolders();
+    const initialFolder = new URL(window.location.href).searchParams.get("folder");
+    if (initialFolder) {
+      pushFolderHistory(initialFolder, { replace: true });
+      await openFolder(initialFolder, { fromPopstate: true });
+      fetchFolderCached(null).catch(() => {});
+    } else {
+      pushFolderHistory(null, { replace: true });
+      await loadRootFolders({ fromPopstate: true });
+    }
   }
 
   el("adminLogoutBtn").addEventListener("click", async () => {
@@ -326,11 +334,63 @@
     btn.addEventListener("click", () => switchTab(btn.dataset.adminTab));
   });
 
-  /* ---------- Drive Manager + Instant SWR Cache & Prefetch ---------- */
-  const FOLDER_CACHE_TTL_MS = 5 * 60 * 1000;
+  /* ---------- Drive Manager + Instant Local/Edge SWR Cache & Eager Prefetch ---------- */
+  const FOLDER_CACHE_TTL_MS = 15 * 60 * 1000; // 15 min client cache for instant back/repeat opens
   const ROOT_CACHE_KEY = "__root__";
   const folderCache = new Map(); // key -> { data, ts }
   const inFlightFolders = new Map(); // key -> Promise
+  let navSeq = 0;
+
+  function pushFolderHistory(folderId, { replace = false } = {}) {
+    try {
+      const nextUrl = new URL(window.location.href);
+      if (folderId) nextUrl.searchParams.set("folder", folderId);
+      else nextUrl.searchParams.delete("folder");
+      const histState = { uitAdminFolder: folderId || null };
+      if (replace) {
+        window.history.replaceState(histState, "", nextUrl.toString());
+      } else {
+        const curId = (window.history.state && window.history.state.uitAdminFolder) || null;
+        if (curId !== (folderId || null)) {
+          window.history.pushState(histState, "", nextUrl.toString());
+        }
+      }
+    } catch {
+      // Ignore restricted history edge cases
+    }
+  }
+
+  function closeAnyOpenModal() {
+    let closed = false;
+    document.querySelectorAll(".admin-modal-backdrop").forEach((b) => {
+      if (!b.hidden) {
+        b.hidden = true;
+        closed = true;
+      }
+    });
+    const pf = el("previewModalFrame");
+    if (pf && pf.src !== "about:blank") pf.src = "about:blank";
+    return closed;
+  }
+
+  // Browser Back button / mobile swipe-back gesture navigates to previous folder
+  // (or closes open preview/edit modal first) instead of leaving /vegetable!
+  window.addEventListener("popstate", (event) => {
+    if (!state.user) return;
+    if (closeAnyOpenModal()) {
+      return;
+    }
+    const qsFolder = new URL(window.location.href).searchParams.get("folder");
+    const targetFolderId =
+      event.state && "uitAdminFolder" in event.state
+        ? event.state.uitAdminFolder
+        : qsFolder || null;
+    if (targetFolderId) {
+      openFolder(targetFolderId, { fromPopstate: true });
+    } else {
+      loadRootFolders({ fromPopstate: true });
+    }
+  });
 
   function setDriveStatus(msg) {
     const b = el("driveStatusBanner");
@@ -352,9 +412,9 @@
     }
   }
 
-  function saveSessionCache(key, data) {
+  function saveLocalCache(key, data) {
     try {
-      sessionStorage.setItem(`uit_adm_fc_${key}`, JSON.stringify({ data, ts: Date.now() }));
+      localStorage.setItem(`uit_adm_fc_${key}`, JSON.stringify({ data, ts: Date.now() }));
     } catch {
       // Ignore quota errors
     }
@@ -364,7 +424,7 @@
     const mem = folderCache.get(key);
     if (mem && Date.now() - mem.ts < FOLDER_CACHE_TTL_MS) return mem;
     try {
-      const raw = sessionStorage.getItem(`uit_adm_fc_${key}`);
+      const raw = localStorage.getItem(`uit_adm_fc_${key}`);
       if (!raw) return null;
       const parsed = JSON.parse(raw);
       if (parsed && parsed.data && Date.now() - Number(parsed.ts || 0) < FOLDER_CACHE_TTL_MS) {
@@ -381,7 +441,7 @@
     if (key) {
       folderCache.delete(key);
       try {
-        sessionStorage.removeItem(`uit_adm_fc_${key}`);
+        localStorage.removeItem(`uit_adm_fc_${key}`);
       } catch {
         // Ignore
       }
@@ -389,9 +449,9 @@
     }
     folderCache.clear();
     try {
-      Object.keys(sessionStorage)
+      Object.keys(localStorage)
         .filter((k) => k.startsWith("uit_adm_fc_"))
-        .forEach((k) => sessionStorage.removeItem(k));
+        .forEach((k) => localStorage.removeItem(k));
     } catch {
       // Ignore
     }
@@ -407,7 +467,7 @@
       .then((data) => {
         const entry = { data, ts: Date.now() };
         folderCache.set(key, entry);
-        saveSessionCache(key, data);
+        saveLocalCache(key, data);
         return data;
       })
       .finally(() => {
@@ -422,6 +482,33 @@
     fetchFolderCached(folderId).catch(() => {});
   }
 
+  // Eagerly warm-cache visible subfolders (max 6, concurrency 3) right after a folder opens
+  // so clicking ANY subfolder feels genuinely instantaneous (0ms)!
+  let warmQueueId = 0;
+  function warmPrefetchVisibleFolders(folders) {
+    if (!Array.isArray(folders) || folders.length === 0) return;
+    const myRun = ++warmQueueId;
+    const targets = folders
+      .map((f) => f && f.id)
+      .filter((id) => id && !readFolderCache(id) && !inFlightFolders.has(id))
+      .slice(0, 6);
+    if (targets.length === 0) return;
+
+    let idx = 0;
+    const worker = async () => {
+      while (idx < targets.length && myRun === warmQueueId) {
+        const fid = targets[idx++];
+        if (!readFolderCache(fid)) {
+          await fetchFolderCached(fid).catch(() => {});
+        }
+      }
+    };
+    const count = Math.min(3, targets.length);
+    for (let i = 0; i < count; i++) {
+      worker();
+    }
+  }
+
   function applyRootData(data) {
     state.rootFolders = data.folders || [];
     state.currentFolderId = null;
@@ -434,6 +521,7 @@
     setDriveStatus("");
     renderDriveView();
     renderRootPermissionCheckboxes();
+    warmPrefetchVisibleFolders(state.rootFolders);
   }
 
   function applyFolderData(folderId, data) {
@@ -449,45 +537,55 @@
     el("driveFilterInput").value = "";
     setDriveStatus("");
     renderDriveView();
+    warmPrefetchVisibleFolders(state.folders);
   }
 
-  async function loadRootFolders({ force = false } = {}) {
+  async function loadRootFolders({ force = false, fromPopstate = false } = {}) {
+    const mySeq = ++navSeq;
+    if (!fromPopstate) {
+      pushFolderHistory(null, { replace: !state.currentFolderId });
+    }
     const cached = !force ? readFolderCache(ROOT_CACHE_KEY) : null;
     if (cached) {
       applyRootData(cached.data);
-      // Quietly revalidate in background if > 20s old
-      if (Date.now() - cached.ts > 20000) {
+      if (Date.now() - cached.ts > 45000) {
         fetchFolderCached(null, { force: false })
           .then((fresh) => {
-            if (state.currentFolderId === null) applyRootData(fresh);
+            if (mySeq === navSeq && state.currentFolderId === null) applyRootData(fresh);
           })
           .catch(() => {});
       }
       return;
     }
 
+    state.currentFolderId = null;
     setDriveStatus("");
     renderFolderSkeletons(4);
     try {
       const data = await fetchFolderCached(null, { force });
-      applyRootData(data);
+      if (mySeq === navSeq) applyRootData(data);
     } catch (err) {
-      setDriveStatus(err.message || "Could not load root folders.");
+      if (mySeq === navSeq) setDriveStatus(err.message || "Could not load root folders.");
     }
   }
 
-  async function openFolder(folderId, { force = false } = {}) {
+  async function openFolder(folderId, { force = false, fromPopstate = false } = {}) {
     if (!folderId) {
-      return loadRootFolders({ force });
+      return loadRootFolders({ force, fromPopstate });
+    }
+    const mySeq = ++navSeq;
+    if (!fromPopstate) {
+      pushFolderHistory(folderId);
     }
     const cached = !force ? readFolderCache(folderId) : null;
     if (cached) {
       applyFolderData(folderId, cached.data);
-      // Quietly revalidate in background if > 20s old
-      if (Date.now() - cached.ts > 20000) {
+      if (Date.now() - cached.ts > 45000) {
         fetchFolderCached(folderId, { force: false })
           .then((fresh) => {
-            if (state.currentFolderId === folderId) applyFolderData(folderId, fresh);
+            if (mySeq === navSeq && state.currentFolderId === folderId) {
+              applyFolderData(folderId, fresh);
+            }
           })
           .catch(() => {});
       }
@@ -498,12 +596,12 @@
     renderFolderSkeletons(3);
     try {
       const data = await fetchFolderCached(folderId, { force });
-      if (state.currentFolderId === null || state.currentFolderId === folderId || !cached) {
-        applyFolderData(folderId, data);
-      }
+      if (mySeq === navSeq) applyFolderData(folderId, data);
     } catch (err) {
-      setDriveStatus(err.message || "Could not open folder.");
-      showToast(err.message || "Could not open folder.", true);
+      if (mySeq === navSeq) {
+        setDriveStatus(err.message || "Could not open folder.");
+        showToast(err.message || "Could not open folder.", true);
+      }
     }
   }
 
@@ -521,6 +619,15 @@
       driveLink.hidden = true;
     }
     el("previewModalFrame").src = `https://drive.google.com/file/d/${encodeURIComponent(file.id)}/preview`;
+    try {
+      window.history.pushState(
+        { uitAdminFolder: state.currentFolderId || null, uitAdminModal: "previewModal" },
+        "",
+        window.location.href
+      );
+    } catch {
+      // Ignore
+    }
     openModal("previewModal");
   }
 
@@ -542,10 +649,7 @@
     // Can create folders / upload directly inside an open folder (Super Admin can also create root folders)
     el("cloneStructureBtn").hidden = !(isSuper && state.currentFolderId === null);
     el("newFolderBtn").disabled = !canWriteHere;
-    el("uploadTriggerBtn").disabled = !state.currentFolderId;
     el("adminDropZone").hidden = !state.currentFolderId;
-    const currentCrumb = state.breadcrumbs[state.breadcrumbs.length - 1];
-    el("dropTargetName").textContent = currentCrumb ? currentCrumb.name : "this folder";
 
     // Breadcrumbs
     const bc = el("adminBreadcrumbs");
@@ -594,58 +698,75 @@
     } else {
       visibleFolders.forEach((folder) => {
         const card = node("div", "admin-folder-card");
-        const openBtn = node("button", "admin-folder-open-btn");
-        openBtn.type = "button";
-        openBtn.appendChild(node("span", "admin-folder-name", folder.name));
+        card.setAttribute("role", "button");
+        card.tabIndex = 0;
+        card.setAttribute("aria-label", `Open folder ${folder.name}`);
+
+        const triggerOpen = () => {
+          card.classList.add("is-opening");
+          openFolder(folder.id);
+        };
+
+        card.addEventListener("click", (e) => {
+          if (e.target.closest(".admin-item-actions")) return;
+          triggerOpen();
+        });
+        card.addEventListener("keydown", (e) => {
+          if (e.target !== card) return;
+          if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            triggerOpen();
+          }
+        });
+        card.addEventListener("pointerenter", () => prefetchFolder(folder.id), { passive: true });
+        card.addEventListener("touchstart", () => prefetchFolder(folder.id), { passive: true });
+
+        const info = node("div", "admin-folder-open-btn");
+        info.appendChild(node("span", "admin-folder-name", folder.name));
         if (folder.description) {
-          openBtn.appendChild(node("span", "admin-folder-desc", folder.description));
+          info.appendChild(node("span", "admin-folder-desc", folder.description));
         }
         const meta = node("div", "admin-folder-meta");
         if (folder.isSpecial) {
           meta.appendChild(node("span", "admin-tag-pill is-crimson", "Special"));
         } else if (folder.isTopLevel) {
           meta.appendChild(node("span", "admin-tag-pill", "Main Folder"));
+        } else if (!isSuper && folder.owned) {
+          meta.appendChild(node("span", "admin-tag-pill is-crimson", "Yours"));
         }
-        if (meta.childNodes.length > 0) openBtn.appendChild(meta);
-        openBtn.addEventListener("click", () => {
-          card.classList.add("is-opening");
-          openFolder(folder.id);
-        });
-        card.addEventListener("pointerenter", () => prefetchFolder(folder.id), { passive: true });
-        card.addEventListener("touchstart", () => prefetchFolder(folder.id), { passive: true });
-        card.appendChild(openBtn);
+        if (meta.childNodes.length > 0) info.appendChild(meta);
+        card.appendChild(info);
 
-        const actions = node("div", "admin-item-actions");
-        const openAction = node("button", "admin-btn admin-btn-outline admin-btn-sm", "Open");
-        openAction.type = "button";
-        openAction.addEventListener("click", () => {
-          card.classList.add("is-opening");
-          openFolder(folder.id);
-        });
-        actions.appendChild(openAction);
-
-        // Regular admins can open/edit/move subfolders inside their branch,
-        // but ONLY Super Admins can remove/trash ANY folder!
-        const canEditThisFolder = isSuper || state.currentFolderId !== null;
-        if (canEditThisFolder) {
+        // Super Admins can edit/move/remove anything; regular Admins can ONLY edit/move/remove
+        // subfolders they themselves created (never existing folders created by someone else!).
+        const canManageThisFolder = isSuper || (state.currentFolderId !== null && Boolean(folder.owned));
+        if (canManageThisFolder) {
+          const actions = node("div", "admin-item-actions");
           const renameBtn = node("button", "admin-btn admin-btn-ghost admin-btn-sm", "Edit");
           renameBtn.type = "button";
-          renameBtn.addEventListener("click", () => openRenameModal("folder", folder));
+          renameBtn.addEventListener("click", (e) => {
+            e.stopPropagation();
+            openRenameModal("folder", folder);
+          });
           actions.appendChild(renameBtn);
 
           const moveBtn = node("button", "admin-btn admin-btn-ghost admin-btn-sm", "Move");
           moveBtn.type = "button";
-          moveBtn.addEventListener("click", () => openMoveModal("folder", folder));
+          moveBtn.addEventListener("click", (e) => {
+            e.stopPropagation();
+            openMoveModal("folder", folder);
+          });
           actions.appendChild(moveBtn);
 
-          if (isSuper) {
-            const delBtn = node("button", "admin-btn admin-btn-ghost admin-btn-sm", "Trash");
-            delBtn.type = "button";
-            delBtn.addEventListener("click", () => openTrashModal("folder", folder));
-            actions.appendChild(delBtn);
-          }
+          const delBtn = node("button", "admin-btn admin-btn-ghost admin-btn-sm", "Trash");
+          delBtn.type = "button";
+          delBtn.addEventListener("click", (e) => {
+            e.stopPropagation();
+            openTrashModal("folder", folder);
+          });
+          actions.appendChild(delBtn);
+          card.appendChild(actions);
         }
-        card.appendChild(actions);
         fGrid.appendChild(card);
       });
     }
@@ -658,7 +779,7 @@
     fList.replaceChildren();
 
     if (state.currentFolderId && visibleFiles.length === 0) {
-      fList.appendChild(node("div", "admin-empty", "No files in this folder yet. Use Upload Files above."));
+      fList.appendChild(node("div", "admin-empty", "No files in this folder yet."));
     } else {
       visibleFiles.forEach((file) => {
         const row = node("div", "admin-file-row");
@@ -668,7 +789,7 @@
         main.appendChild(node("span", "admin-tag-pill is-crimson", file.format || "FILE"));
         const info = node("div", "admin-file-info");
         info.appendChild(node("div", "admin-file-name", file.name));
-        const metaParts = [file.size || "", formatDate(file.updatedAt)].filter(Boolean);
+        const metaParts = [file.size || "", formatDate(file.updatedAt), !isSuper && file.owned ? "Yours" : ""].filter(Boolean);
         info.appendChild(node("div", "admin-file-meta", metaParts.join(" · ")));
         main.appendChild(info);
         row.appendChild(main);
@@ -686,20 +807,25 @@
           viewLink.rel = "noopener noreferrer";
           actions.appendChild(viewLink);
         }
-        const renameBtn = node("button", "admin-btn admin-btn-ghost admin-btn-sm", "Rename");
-        renameBtn.type = "button";
-        renameBtn.addEventListener("click", () => openRenameModal("file", file));
-        actions.appendChild(renameBtn);
 
-        const moveBtn = node("button", "admin-btn admin-btn-ghost admin-btn-sm", "Move");
-        moveBtn.type = "button";
-        moveBtn.addEventListener("click", () => openMoveModal("file", file));
-        actions.appendChild(moveBtn);
+        // Regular admins can ONLY edit/move/remove files they themselves uploaded!
+        const canManageThisFile = isSuper || Boolean(file.owned);
+        if (canManageThisFile) {
+          const renameBtn = node("button", "admin-btn admin-btn-ghost admin-btn-sm", "Rename");
+          renameBtn.type = "button";
+          renameBtn.addEventListener("click", () => openRenameModal("file", file));
+          actions.appendChild(renameBtn);
 
-        const delBtn = node("button", "admin-btn admin-btn-ghost admin-btn-sm", "Trash");
-        delBtn.type = "button";
-        delBtn.addEventListener("click", () => openTrashModal("file", file));
-        actions.appendChild(delBtn);
+          const moveBtn = node("button", "admin-btn admin-btn-ghost admin-btn-sm", "Move");
+          moveBtn.type = "button";
+          moveBtn.addEventListener("click", () => openMoveModal("file", file));
+          actions.appendChild(moveBtn);
+
+          const delBtn = node("button", "admin-btn admin-btn-ghost admin-btn-sm", "Trash");
+          delBtn.type = "button";
+          delBtn.addEventListener("click", () => openTrashModal("file", file));
+          actions.appendChild(delBtn);
+        }
 
         row.appendChild(actions);
         fList.appendChild(row);
@@ -1031,12 +1157,7 @@
     }
   });
 
-  /* ---------- Direct 50 MB Resumable Upload Queue ---------- */
-  el("uploadTriggerBtn").addEventListener("click", () => {
-    if (!state.currentFolderId) return;
-    el("adminFileInput").click();
-  });
-
+  /* ---------- Direct Auto-Compressed Upload (+ Box) ---------- */
   el("adminFileInput").addEventListener("change", (e) => {
     const files = Array.from(e.target.files || []);
     e.target.value = "";
@@ -1044,6 +1165,16 @@
   });
 
   const dropZone = el("adminDropZone");
+  dropZone.addEventListener("click", () => {
+    if (!state.currentFolderId) return;
+    el("adminFileInput").click();
+  });
+  dropZone.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" || e.key === " ") {
+      e.preventDefault();
+      if (state.currentFolderId) el("adminFileInput").click();
+    }
+  });
   ["dragenter", "dragover"].forEach((evt) => {
     dropZone.addEventListener(evt, (e) => {
       e.preventDefault();

@@ -3739,7 +3739,8 @@ function hasFolderPermission(user, folderId, ancestorIds = [], { requireStrictAn
   return false;
 }
 
-const ADMIN_FOLDER_CACHE_TTL_SECONDS = 90;
+const ADMIN_FOLDER_CACHE_TTL_SECONDS = 600; // 10 min edge cache for instant repeat opens
+const ADMIN_FOLDER_SWR_SECONDS = 90; // background revalidate after 90s
 
 async function getAdminDriveCacheVer(reqUrl) {
   try {
@@ -3775,8 +3776,33 @@ async function fetchAdminDriveCached(env, reqUrl, ctx, cacheTag, payload, { bypa
     try {
       const hit = await edgeCache.match(cacheKey);
       if (hit) {
+        const cachedAt = Number(hit.headers.get("X-Cached-At") || "0");
+        const ageSec = cachedAt > 0 ? (Date.now() - cachedAt) / 1000 : Infinity;
         const data = await hit.json();
-        if (data && data.ok) return { data, cacheHit: true };
+        if (data && data.ok) {
+          // True Stale-While-Revalidate: return instant cached data, refresh quietly in background!
+          if (ageSec > ADMIN_FOLDER_SWR_SECONDS && ctx && typeof ctx.waitUntil === "function") {
+            ctx.waitUntil(
+              callAdminAppsScript(env, payload)
+                .then((fresh) => {
+                  if (fresh && fresh.data && fresh.data.ok) {
+                    return edgeCache.put(
+                      cacheKey,
+                      new Response(JSON.stringify(fresh.data), {
+                        headers: {
+                          "Content-Type": "application/json",
+                          "Cache-Control": `public, max-age=${ADMIN_FOLDER_CACHE_TTL_SECONDS}`,
+                          "X-Cached-At": String(Date.now()),
+                        },
+                      })
+                    );
+                  }
+                })
+                .catch(() => {})
+            );
+          }
+          return { data, cacheHit: true };
+        }
       }
     } catch {
       // Fall through to Apps Script
@@ -3793,12 +3819,91 @@ async function fetchAdminDriveCached(env, reqUrl, ctx, cacheTag, payload, { bypa
         headers: {
           "Content-Type": "application/json",
           "Cache-Control": `public, max-age=${ADMIN_FOLDER_CACHE_TTL_SECONDS}`,
+          "X-Cached-At": String(Date.now()),
         },
       })
     )
     .catch(() => {});
   if (ctx && typeof ctx.waitUntil === "function") ctx.waitUntil(putPromise);
   return { data: res.data, cacheHit: false };
+}
+
+let adminOwnedTableEnsured = false;
+
+async function ensureAdminOwnedItemsTable(env) {
+  if (adminOwnedTableEnsured || !env.ADMIN_DB) return;
+  try {
+    await env.ADMIN_DB.prepare(
+      `CREATE TABLE IF NOT EXISTS admin_owned_items (
+         item_id TEXT PRIMARY KEY,
+         item_type TEXT NOT NULL CHECK (item_type IN ('folder', 'file')),
+         owner_email TEXT NOT NULL,
+         created_at TEXT NOT NULL DEFAULT (datetime('now'))
+       )`
+    ).run();
+    adminOwnedTableEnsured = true;
+  } catch {
+    // Retry on next request
+  }
+}
+
+async function recordOwnedItem(env, itemId, itemType, ownerEmail) {
+  if (!env.ADMIN_DB || !itemId || !ownerEmail) return;
+  await ensureAdminOwnedItemsTable(env);
+  try {
+    await env.ADMIN_DB.prepare(
+      `INSERT OR REPLACE INTO admin_owned_items (item_id, item_type, owner_email) VALUES (?, ?, ?)`
+    )
+      .bind(itemId, itemType === "file" ? "file" : "folder", ownerEmail)
+      .run();
+  } catch {
+    // Non-fatal
+  }
+}
+
+async function deleteOwnedItem(env, itemId) {
+  if (!env.ADMIN_DB || !itemId) return;
+  await ensureAdminOwnedItemsTable(env);
+  try {
+    await env.ADMIN_DB.prepare(`DELETE FROM admin_owned_items WHERE item_id = ?`).bind(itemId).run();
+  } catch {
+    // Non-fatal
+  }
+}
+
+async function isItemOwnedBy(env, itemId, ownerEmail) {
+  if (!env.ADMIN_DB || !itemId || !ownerEmail) return false;
+  await ensureAdminOwnedItemsTable(env);
+  try {
+    const row = await env.ADMIN_DB.prepare(
+      `SELECT owner_email FROM admin_owned_items WHERE item_id = ? LIMIT 1`
+    )
+      .bind(itemId)
+      .first();
+    return Boolean(row && String(row.owner_email).toLowerCase() === String(ownerEmail).toLowerCase());
+  } catch {
+    return false;
+  }
+}
+
+async function getOwnedIdSetForEmail(env, ownerEmail, itemIds) {
+  const owned = new Set();
+  if (!env.ADMIN_DB || !ownerEmail || !Array.isArray(itemIds) || itemIds.length === 0) return owned;
+  await ensureAdminOwnedItemsTable(env);
+  try {
+    // Query all owned IDs for this admin (compact & avoids SQL variable limits)
+    const res = await env.ADMIN_DB.prepare(
+      `SELECT item_id FROM admin_owned_items WHERE owner_email = ?`
+    )
+      .bind(String(ownerEmail).toLowerCase())
+      .all();
+    for (const r of res.results || []) {
+      owned.add(r.item_id);
+    }
+  } catch {
+    // Safe default: none owned
+  }
+  return owned;
 }
 
 async function invalidateAllDirectoryCaches(env, ctx, reqUrl) {
@@ -4317,14 +4422,32 @@ async function handleAdminApiRequest(request, env, ctx, reqUrl) {
       requireStrictAncestor: true,
     });
 
+    const rawFolders = Array.isArray(res.data.folders) ? res.data.folders : [];
+    const rawFiles = Array.isArray(res.data.files) ? res.data.files : [];
+    let foldersWithOwner;
+    let filesWithOwner;
+
+    if (user.role === "super_admin") {
+      foldersWithOwner = rawFolders.map((f) => ({ ...f, owned: true }));
+      filesWithOwner = rawFiles.map((f) => ({ ...f, owned: true }));
+    } else {
+      const ownedSet = await getOwnedIdSetForEmail(
+        env,
+        user.email,
+        [...rawFolders.map((f) => f.id), ...rawFiles.map((f) => f.id)]
+      );
+      foldersWithOwner = rawFolders.map((f) => ({ ...f, owned: ownedSet.has(f.id) }));
+      filesWithOwner = rawFiles.map((f) => ({ ...f, owned: ownedSet.has(f.id) }));
+    }
+
     return jsonOk({
       ok: true,
       folder: res.data.folder,
       isRoot: Boolean(res.data.isRoot),
       canMutateSelf,
       breadcrumbs,
-      folders: Array.isArray(res.data.folders) ? res.data.folders : [],
-      files: Array.isArray(res.data.files) ? res.data.files : [],
+      folders: foldersWithOwner,
+      files: filesWithOwner,
     });
   }
 
@@ -4361,6 +4484,7 @@ async function handleAdminApiRequest(request, env, ctx, reqUrl) {
     });
     if (created.error) return jsonError(created.error, created.status);
 
+    await recordOwnedItem(env, created.data.folder.id, "folder", user.email);
     await writeAdminAuditLog(
       env,
       user.email,
@@ -4371,7 +4495,7 @@ async function handleAdminApiRequest(request, env, ctx, reqUrl) {
       { parentId, description }
     );
     await invalidateAllDirectoryCaches(env, ctx, reqUrl);
-    return jsonOk({ ok: true, folder: created.data.folder });
+    return jsonOk({ ok: true, folder: { ...created.data.folder, owned: true } });
   }
 
   const itemMatch = path.match(/^\/api\/admin\/items\/([^/]+)$/);
@@ -4394,9 +4518,15 @@ async function handleAdminApiRequest(request, env, ctx, reqUrl) {
     });
     if (inspect.error) return jsonError(inspect.error, inspect.status);
 
-    // Admins CANNOT rename/edit their top-level granted main folder — only items strictly inside it!
-    if (!hasFolderPermission(user, itemId, inspect.data.ancestorIds, { requireStrictAncestor: true })) {
-      return jsonError("You can only modify subfolders and files inside your assigned folder.", 403);
+    // Admins cannot edit existing folders or files — only items they created/uploaded!
+    if (user.role !== "super_admin") {
+      if (!hasFolderPermission(user, itemId, inspect.data.ancestorIds, { requireStrictAncestor: true })) {
+        return jsonError("You can only modify items inside your assigned folder.", 403);
+      }
+      const owned = await isItemOwnedBy(env, itemId, user.email);
+      if (!owned) {
+        return jsonError("You cannot edit existing folders or files created by someone else.", 403);
+      }
     }
 
     const res = await callAdminAppsScript(env, {
@@ -4436,8 +4566,14 @@ async function handleAdminApiRequest(request, env, ctx, reqUrl) {
     if (srcInspect.error) return jsonError(srcInspect.error, srcInspect.status);
     if (dstInspect.error) return jsonError(dstInspect.error, dstInspect.status);
 
-    if (!hasFolderPermission(user, itemId, srcInspect.data.ancestorIds, { requireStrictAncestor: true })) {
-      return jsonError("You cannot move this item.", 403);
+    if (user.role !== "super_admin") {
+      if (!hasFolderPermission(user, itemId, srcInspect.data.ancestorIds, { requireStrictAncestor: true })) {
+        return jsonError("You cannot move this item.", 403);
+      }
+      const owned = await isItemOwnedBy(env, itemId, user.email);
+      if (!owned) {
+        return jsonError("You cannot move existing folders or files created by someone else.", 403);
+      }
     }
     if (!hasFolderPermission(user, targetFolderId, dstInspect.data.ancestorIds, { requireStrictAncestor: false })) {
       return jsonError("You do not have permission to move items into that destination folder.", 403);
@@ -4471,14 +4607,18 @@ async function handleAdminApiRequest(request, env, ctx, reqUrl) {
     });
     if (inspect.error) return jsonError(inspect.error, inspect.status);
 
-    // Trust Drive's actual itemType from AdminCode.gs so regular admins cannot spoof ?type=file on a folder!
     const actualType = inspect.data.itemType === "file" ? "file" : "folder";
-    if (actualType === "folder" && user.role !== "super_admin") {
-      return jsonError("Only Super Admins can remove folders.", 403);
-    }
-
-    if (!hasFolderPermission(user, itemId, inspect.data.ancestorIds, { requireStrictAncestor: true })) {
-      return jsonError("You can only delete files inside your assigned folder.", 403);
+    if (user.role !== "super_admin") {
+      if (!hasFolderPermission(user, itemId, inspect.data.ancestorIds, { requireStrictAncestor: true })) {
+        return jsonError("You can only remove items inside your assigned folder.", 403);
+      }
+      const owned = await isItemOwnedBy(env, itemId, user.email);
+      if (!owned) {
+        return jsonError(
+          `You can only remove ${actualType}s created or added by you.`,
+          403
+        );
+      }
     }
 
     const res = await callAdminAppsScript(env, {
@@ -4488,6 +4628,7 @@ async function handleAdminApiRequest(request, env, ctx, reqUrl) {
     });
     if (res.error) return jsonError(res.error, res.status);
 
+    await deleteOwnedItem(env, itemId);
     await writeAdminAuditLog(env, user.email, "trash_item", actualType, itemId, res.data.name);
     await invalidateAllDirectoryCaches(env, ctx, reqUrl);
     return jsonOk({ ok: true, itemId, name: res.data.name });
@@ -4583,13 +4724,14 @@ async function handleAdminApiRequest(request, env, ctx, reqUrl) {
       return jsonError("You do not have permission for this folder.", 403);
     }
 
+    await recordOwnedItem(env, fileId, "file", user.email);
     await writeAdminAuditLog(env, user.email, "upload_file", "file", fileId, res.data.file.name, {
       folderId,
       folderName: res.data.folderName,
       size: res.data.file.size,
     });
     await invalidateAllDirectoryCaches(env, ctx, reqUrl);
-    return jsonOk({ ok: true, file: res.data.file });
+    return jsonOk({ ok: true, file: { ...res.data.file, owned: true } });
   }
 
   return jsonError("Admin endpoint not found.", 404);
