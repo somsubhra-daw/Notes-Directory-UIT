@@ -153,6 +153,7 @@
     contributors: [],
     storageBytes: null,
     selectedSemesterId: "", // "" means show all non-empty semesters
+    expandedTreePaths: new Set(), // Recursive single-open-per-sibling folder card paths
     updatedAt: "",
     query: "",
     type: "all", // "all" | "notes" | "pyqs"
@@ -412,15 +413,156 @@
         });
       });
 
-      if (papers.length === 0) return;
+      const hasTree =
+        semester &&
+        semester.tree &&
+        ((Array.isArray(semester.tree.files) && semester.tree.files.length > 0) ||
+          (Array.isArray(semester.tree.folders) && semester.tree.folders.length > 0));
+      if (papers.length === 0 && !hasTree) return;
       cleaned.push({
         id: String(semester.id || `sem-${index + 1}`),
         title: String(semester.title || "").trim(),
         papers,
+        tree: hasTree ? semester.tree : null,
       });
     });
 
     return cleaned;
+  }
+
+  function getShortSemLabel(title, fallbackIndex) {
+    const num = extractSemesterNumber(title, fallbackIndex);
+    return num ? `Sem ${num}` : String(title || "Sem");
+  }
+
+  function insertTaggedItemsIntoFolderNode(parentNode, items, fallbackFolderName) {
+    if (!Array.isArray(items) || items.length === 0) return;
+    let bucket = parentNode.folders.find((f) => f.name.toLowerCase() === fallbackFolderName.toLowerCase());
+    if (!bucket) {
+      bucket = { name: fallbackFolderName, description: "", files: [], folders: [] };
+      parentNode.folders.push(bucket);
+    }
+    items.forEach((it) => {
+      const tagStr = String((it && it.tag) || "").trim();
+      if (!tagStr) {
+        bucket.files.push(it);
+        return;
+      }
+      const parts = tagStr.split("/").map((s) => s.trim()).filter(Boolean);
+      let cursor = bucket;
+      parts.forEach((part) => {
+        let next = cursor.folders.find((f) => f.name.toLowerCase() === part.toLowerCase());
+        if (!next) {
+          next = { name: part, description: "", files: [], folders: [] };
+          cursor.folders.push(next);
+        }
+        cursor = next;
+      });
+      cursor.files.push({ ...it, tag: "" });
+    });
+  }
+
+  function getSemesterTree(semester) {
+    if (
+      semester &&
+      semester.tree &&
+      ((Array.isArray(semester.tree.files) && semester.tree.files.length > 0) ||
+        (Array.isArray(semester.tree.folders) && semester.tree.folders.length > 0))
+    ) {
+      return semester.tree;
+    }
+    // Synthesize exact recursive tree from semester.papers if Code.gs hasn't been redeployed yet
+    const root = { name: semester.title || "Semester", description: "", files: [], folders: [] };
+    (semester.papers || []).forEach((paper) => {
+      const node = {
+        name: paper.code || "Paper",
+        description: paper.name || "",
+        files: [],
+        folders: [],
+      };
+      insertTaggedItemsIntoFolderNode(node, paper.notes, "Notes");
+      insertTaggedItemsIntoFolderNode(node, paper.pyqs, "PYQs");
+      if (node.files.length > 0 || node.folders.length > 0) {
+        root.folders.push(node);
+      }
+    });
+    return root;
+  }
+
+  function countTreeFiles(node) {
+    if (!node) return 0;
+    let total = Array.isArray(node.files) ? node.files.length : 0;
+    (node.folders || []).forEach((child) => {
+      total += countTreeFiles(child);
+    });
+    return total;
+  }
+
+  function countTreeDirectFolders(node) {
+    return node && Array.isArray(node.folders) ? node.folders.length : 0;
+  }
+
+  // Recursive renderer: inside ANY folder, shows direct FILES FIRST, then child SUBFOLDERS as expanding cards!
+  function renderFolderNodeContentsHtml(node, parentPath, rawQuery, depth = 0) {
+    if (!node) return "";
+    const parts = [];
+
+    // 1. Direct files ALWAYS appear FIRST inside the folder
+    if (Array.isArray(node.files) && node.files.length > 0) {
+      parts.push(`
+        <ul class="resource-list tree-files-list">
+          ${node.files.map((item) => renderResourceItem(item, rawQuery)).join("")}
+        </ul>
+      `);
+    }
+
+    // 2. Nested subfolders appear RIGHT BELOW files as expanding cards
+    if (Array.isArray(node.folders) && node.folders.length > 0) {
+      const cardsHtml = node.folders
+        .map((child, idx) => {
+          const childKey = `${parentPath}::${idx}:${child.name}`;
+          const isOpen = state.expandedTreePaths.has(childKey);
+          const fCount = countTreeFiles(child);
+          const subCount = countTreeDirectFolders(child);
+          const metaParts = [];
+          if (fCount > 0) metaParts.push(`${fCount} ${fCount === 1 ? "file" : "files"}`);
+          if (subCount > 0) metaParts.push(`${subCount} ${subCount === 1 ? "folder" : "folders"}`);
+          const descHtml = child.description
+            ? `<span class="tree-folder-desc">${escapeHtml(child.description)}</span>`
+            : "";
+
+          return `
+            <article class="tree-folder-card${isOpen ? " is-open" : ""}${depth === 0 ? " is-top" : ""}" data-tree-depth="${depth}">
+              <button
+                type="button"
+                class="tree-folder-header"
+                aria-expanded="${isOpen}"
+                data-tree-toggle="${escapeHtml(childKey)}"
+                data-tree-parent="${escapeHtml(parentPath)}"
+              >
+                <span class="tree-folder-title-group">
+                  <span class="tree-folder-name">${escapeHtml(child.name)}</span>
+                  ${descHtml}
+                </span>
+                <span class="tree-folder-right">
+                  <span class="tree-folder-meta">${escapeHtml(metaParts.join(" · "))}</span>
+                  ${ICONS.chevron}
+                </span>
+              </button>
+              ${
+                isOpen
+                  ? `<div class="tree-folder-body">${renderFolderNodeContentsHtml(child, childKey, rawQuery, depth + 1)}</div>`
+                  : ""
+              }
+            </article>
+          `;
+        })
+        .join("");
+
+      parts.push(`<div class="tree-folders-list">${cardsHtml}</div>`);
+    }
+
+    return parts.join("");
   }
 
   function renderQuickNav(semesters) {
@@ -567,6 +709,7 @@
     department = cleanTarget;
     state.selectedSemesterId = "";
     state.expandedKey = "";
+    state.expandedTreePaths.clear();
     state.deptSwitching = true;
     state.error = "";
     lastDirSignature = "";
@@ -991,8 +1134,39 @@
       ? state.semesters.filter((sem) => sem.id === state.selectedSemesterId)
       : state.semesters;
 
-    activeSemesters.forEach((semester) => {
+    activeSemesters.forEach((semester, semIdx) => {
+      // When NOT searching/filtering by Notes/PYQs, render the dynamic recursive Folder Tree!
+      // (Files first, then subfolder cards recursively to ANY depth — zero manual edits ever needed!)
+      if (!isFiltering) {
+        const tree = getSemesterTree(semester);
+        const totalFilesInSem = countTreeFiles(tree);
+        const totalSubFolders = countTreeDirectFolders(tree);
+        if (totalFilesInSem === 0 && totalSubFolders === 0) return;
+
+        totalVisibleNotes += totalFilesInSem;
+        totalVisiblePapers += totalSubFolders;
+
+        const semMetaParts = [];
+        if (totalSubFolders > 0) semMetaParts.push(`${totalSubFolders} ${totalSubFolders === 1 ? "Folder" : "Folders"}`);
+        if (totalFilesInSem > 0) semMetaParts.push(`${totalFilesInSem} ${totalFilesInSem === 1 ? "File" : "Files"}`);
+
+        semesterHtmlParts.push(`
+          <section class="semester-section" id="sem-${encodeURIComponent(semester.id)}">
+            <div class="semester-header">
+              <h2 class="semester-title">${escapeHtml(semester.title)}</h2>
+              <span class="semester-meta">${escapeHtml(semMetaParts.join(" · "))}</span>
+            </div>
+            <div class="tree-root-wrap">
+              ${renderFolderNodeContentsHtml(tree, `sem:${semester.id}`, rawQuery, 0)}
+            </div>
+          </section>
+        `);
+        return;
+      }
+
       const paperCards = [];
+      const shortSem = getShortSemLabel(semester.title, semIdx);
+      const deptLabel = String(department || "CSE").trim().toUpperCase();
 
       semester.papers.forEach((paper) => {
         const paperMeta = `${semester.title} ${paper.code} ${paper.name}`;
@@ -1051,7 +1225,11 @@
           <article class="paper-card${isCollapsed ? " is-collapsed" : ""}" id="paper-${encodeURIComponent(key)}" data-key="${escapeHtml(key)}">
             <button type="button" class="paper-header" aria-expanded="${!isCollapsed}" data-toggle-key="${escapeHtml(key)}">
               <div class="paper-title-group">
-                <span class="paper-code">${highlightText(paper.code, rawQuery)}</span>
+                <div class="paper-title-row">
+                  <span class="paper-code">${highlightText(paper.code, rawQuery)}</span>
+                  <span class="meta-pill search-branch-pill">${escapeHtml(deptLabel)}</span>
+                  <span class="meta-pill search-sem-pill">${escapeHtml(shortSem)}</span>
+                </div>
                 ${nameHtml}
               </div>
               <div class="paper-header-right">
@@ -1066,6 +1244,55 @@
           </article>
         `);
       });
+
+      // Also include matching files from custom nested folders in semester.tree
+      // (so folders outside standard Notes/PYQs always appear in #directoryRoot search too!)
+      if (semester.tree && terms.length > 0 && state.type === "all") {
+        const seenIds = new Set();
+        semester.papers.forEach((p) => {
+          (p.notes || []).concat(p.pyqs || []).forEach((it) => {
+            if (it && it.fileId) seenIds.add(it.fileId);
+          });
+        });
+        const extraMatches = [];
+        const walkExtra = (node, pathParts) => {
+          if (!node) return;
+          const ctxLabel = pathParts.filter(Boolean).join(" / ");
+          (node.files || []).forEach((it) => {
+            if (it && it.fileId && seenIds.has(it.fileId)) return;
+            const hay = `${semester.title} ${ctxLabel} ${it.title || ""} ${it.format || ""}`;
+            if (matchesAllTerms(hay, terms)) {
+              extraMatches.push({ ...it, tag: it.tag || ctxLabel });
+              if (it.fileId) seenIds.add(it.fileId);
+            }
+          });
+          (node.folders || []).forEach((child) => walkExtra(child, [...pathParts, child.name]));
+        };
+        walkExtra(semester.tree, []);
+        if (extraMatches.length > 0) {
+          totalVisibleNotes += extraMatches.length;
+          totalVisiblePapers += 1;
+          paperCards.push(`
+            <article class="paper-card" data-key="${escapeHtml(semester.id)}::extra">
+              <div class="paper-header">
+                <div class="paper-title-group">
+                  <div class="paper-title-row">
+                    <span class="paper-code">Other Folders</span>
+                    <span class="meta-pill search-branch-pill">${escapeHtml(deptLabel)}</span>
+                    <span class="meta-pill search-sem-pill">${escapeHtml(shortSem)}</span>
+                  </div>
+                </div>
+                <div class="paper-header-right">
+                  <span class="paper-counts">${extraMatches.length} ${extraMatches.length === 1 ? "File" : "Files"}</span>
+                </div>
+              </div>
+              <div class="paper-body single-column">
+                <ul class="resource-list">${extraMatches.map((it) => renderResourceItem(it, rawQuery)).join("")}</ul>
+              </div>
+            </article>
+          `);
+        }
+      }
 
       if (paperCards.length > 0) {
         semesterHtmlParts.push(`
@@ -3079,7 +3306,7 @@
     const items = [];
     const seen = new Set();
 
-    const addItem = (item, contextLabel) => {
+    const addItem = (item, contextLabel, branchTag = "", semTag = "") => {
       if (!item || typeof item !== "object") return;
       const safeUrl = sanitizeExternalUrl(item.url);
       if (!safeUrl) return;
@@ -3102,6 +3329,8 @@
         fileId,
         title: String(item.title || "Untitled").trim(),
         context: contextLabel,
+        branch: branchTag,
+        semester: semTag,
         format: fmt,
         size: String(item.size || "").trim(),
         tag: String(item.tag || "").trim(),
@@ -3113,23 +3342,38 @@
       });
     };
 
+    const walkTreeIndex = (node, branchTag, semTag, pathParts) => {
+      if (!node) return;
+      const label = pathParts.filter(Boolean).join(" / ");
+      (node.files || []).forEach((it) => addItem(it, label || semTag, branchTag, semTag));
+      (node.folders || []).forEach((child) => {
+        walkTreeIndex(child, branchTag, semTag, [...pathParts, child.name]);
+      });
+    };
+
     // Strictly scope search to the currently selected department!
-    const deptPrefix = `${String(department || "").trim().toUpperCase()}_`;
-    (state.semesters || []).forEach((sem) => {
+    const deptLabel = String(department || "CSE").trim().toUpperCase();
+    const deptPrefix = `${deptLabel}_`;
+    (state.semesters || []).forEach((sem, semIdx) => {
+      const shortSem = getShortSemLabel(sem.title, semIdx);
       (sem.papers || []).forEach((paper) => {
         const prefix = paper.code || sem.title || "";
-        (paper.notes || []).forEach((it) => addItem(it, `${department} · ${prefix} · Notes`));
-        (paper.pyqs || []).forEach((it) => addItem(it, `${department} · ${prefix} · PYQs`));
+        (paper.notes || []).forEach((it) => addItem(it, `${prefix} · Notes`, deptLabel, shortSem));
+        (paper.pyqs || []).forEach((it) => addItem(it, `${prefix} · PYQs`, deptLabel, shortSem));
       });
+      // Also index ANY custom nested folders inside sem.tree!
+      if (sem.tree) {
+        walkTreeIndex(sem.tree, deptLabel, shortSem, []);
+      }
     });
     (state.recentlyUploaded || []).forEach((it) => {
       const titleUpper = String((it && it.title) || "").trim().toUpperCase();
       if (titleUpper.startsWith(deptPrefix) || state.departments.length <= 1) {
-        addItem(it, `${department} · Recently Uploaded`);
+        addItem(it, "Recently Uploaded", deptLabel, "Recent");
       }
     });
     if (state.departments.length <= 1) {
-      (state.syllabus || []).forEach((it) => addItem(it, "Syllabus"));
+      (state.syllabus || []).forEach((it) => addItem(it, "Syllabus", "ALL", "Syllabus"));
     }
 
     return items;
@@ -3221,7 +3465,11 @@
             <span class="file-type-badge ${badgeClass}" aria-hidden="true">${escapeHtml(it.format.slice(0, 4))}</span>
             <span class="search-dropdown-info">
               <span class="search-dropdown-title">${highlightText(it.title, rawQuery)}</span>
-              <span class="search-dropdown-meta">${escapeHtml(it.meta)}</span>
+              <span class="search-dropdown-pills">
+                ${it.branch ? `<span class="meta-pill search-branch-pill">${escapeHtml(it.branch)}</span>` : ""}
+                ${it.semester ? `<span class="meta-pill search-sem-pill">${escapeHtml(it.semester)}</span>` : ""}
+                <span class="search-dropdown-meta">${escapeHtml(it.meta)}</span>
+              </span>
             </span>
             <span class="search-dropdown-action">${it.previewUrl ? "Preview" : "Open"}</span>
           </button>
@@ -3634,6 +3882,7 @@
         const semId = semBtn.dataset.deptSem || "";
         state.selectedSemesterId = semId;
         state.expandedKey = "";
+        state.expandedTreePaths.clear();
         state.query = "";
         if (searchInput) searchInput.value = "";
         closeSearchDropdown();
@@ -3742,6 +3991,28 @@
   });
 
   directoryRoot.addEventListener("click", (event) => {
+    const treeToggle = event.target.closest("[data-tree-toggle]");
+    if (treeToggle) {
+      const key = treeToggle.dataset.treeToggle;
+      const parentKey = treeToggle.dataset.treeParent || "";
+      if (state.expandedTreePaths.has(key)) {
+        state.expandedTreePaths.delete(key);
+        // Collapse any expanded descendants too
+        Array.from(state.expandedTreePaths).forEach((p) => {
+          if (p.startsWith(`${key}::`)) state.expandedTreePaths.delete(p);
+        });
+      } else {
+        // Single-open among siblings inside the same parent folder!
+        const siblingPrefix = `${parentKey}::`;
+        Array.from(state.expandedTreePaths).forEach((p) => {
+          if (p.startsWith(siblingPrefix)) state.expandedTreePaths.delete(p);
+        });
+        state.expandedTreePaths.add(key);
+      }
+      render();
+      return;
+    }
+
     const toggleBtn = event.target.closest("[data-toggle-key]");
     if (toggleBtn) {
       const key = toggleBtn.dataset.toggleKey;

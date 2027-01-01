@@ -929,7 +929,7 @@
 
         if (!state.selectMode) {
           const actions = node("div", "admin-item-actions");
-          const previewBtn = node("button", "admin-btn admin-btn-primary admin-btn-sm", "Open");
+          const previewBtn = node("button", "admin-btn admin-btn-primary admin-btn-sm", "Preview");
           previewBtn.type = "button";
           previewBtn.addEventListener("click", () => openFilePreview(file));
           actions.appendChild(previewBtn);

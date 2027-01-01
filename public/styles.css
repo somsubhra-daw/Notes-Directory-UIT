@@ -6564,3 +6564,179 @@ body {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
+
+/* ==========================================================================
+   Dynamic Recursive Folder Tree Cards + Branch/Semester Search Pills
+   Strict solid Black (#0B0B0B) · Crimson (#8B0D1A) · Off-White (#F5F2ED)
+   Zero CSS gradients!
+   ========================================================================== */
+
+.tree-root-wrap,
+.tree-folders-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.tree-files-list {
+  margin-bottom: 12px;
+}
+
+.tree-folder-card {
+  border-radius: 16px;
+  border: 1px solid rgba(245, 242, 237, 0.14);
+  background-color: var(--glass-bg);
+  overflow: hidden;
+  transition: border-color 0.16s ease, background-color 0.16s ease;
+}
+
+.tree-folder-card:hover {
+  border-color: var(--accent-crimson-border);
+}
+
+.tree-folder-card.is-open {
+  border-color: var(--accent-crimson);
+  background-color: var(--glass-bg-strong);
+}
+
+.tree-folder-card:not(.is-top) {
+  border-radius: 14px;
+  background-color: rgba(245, 242, 237, 0.03);
+}
+
+:root[data-theme="light"] .tree-folder-card {
+  border-color: rgba(11, 11, 11, 0.14);
+  background-color: rgba(245, 242, 237, 0.86);
+}
+
+:root[data-theme="light"] .tree-folder-card.is-open {
+  border-color: var(--accent-crimson);
+  background-color: rgba(245, 242, 237, 0.98);
+}
+
+.tree-folder-header {
+  width: 100%;
+  padding: 14px 16px;
+  border: none;
+  background: transparent;
+  color: var(--text);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  cursor: pointer;
+  text-align: left;
+}
+
+.tree-folder-card.is-open > .tree-folder-header {
+  border-bottom: 1px solid var(--accent-crimson-border);
+  background-color: rgba(139, 13, 26, 0.16);
+}
+
+.tree-folder-title-group {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+}
+
+.tree-folder-name {
+  font-family: var(--font-heading);
+  font-size: 0.92rem;
+  font-weight: 400;
+  letter-spacing: 0.02em;
+  color: var(--text);
+  word-break: break-word;
+}
+
+.tree-folder-desc {
+  font-family: var(--font-sans);
+  font-size: 0.88rem;
+  color: var(--text-muted);
+  word-break: break-word;
+}
+
+.tree-folder-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.tree-folder-meta {
+  font-family: var(--font-sans);
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.tree-folder-card > .tree-folder-header .chevron-icon {
+  width: 16px;
+  height: 16px;
+  color: var(--text-muted);
+  transition: transform 0.18s ease, color 0.16s ease;
+}
+
+.tree-folder-card.is-open > .tree-folder-header .chevron-icon {
+  transform: rotate(180deg);
+  color: var(--accent-crimson);
+}
+
+.tree-folder-body {
+  padding: 12px 14px 14px;
+  animation: deptExpandIn 0.18s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.paper-title-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.search-dropdown-pills {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+  margin-top: 2px;
+}
+
+.search-branch-pill {
+  background-color: var(--accent-crimson) !important;
+  border: 1px solid var(--accent-crimson) !important;
+  color: #F5F2ED !important;
+  font-weight: 700;
+  font-size: 0.68rem !important;
+  letter-spacing: 0.05em;
+  padding: 1px 7px !important;
+  border-radius: 999px;
+}
+
+.search-sem-pill {
+  background-color: transparent !important;
+  border: 1px solid rgba(245, 242, 237, 0.28) !important;
+  color: var(--text) !important;
+  font-weight: 700;
+  font-size: 0.68rem !important;
+  padding: 1px 7px !important;
+  border-radius: 999px;
+}
+
+:root[data-theme="light"] .search-sem-pill {
+  border-color: rgba(11, 11, 11, 0.28) !important;
+}
+
+@media (max-width: 520px) {
+  .tree-folder-header {
+    padding: 12px;
+  }
+  .tree-folder-body {
+    padding: 10px 10px 12px;
+  }
+  .tree-folder-meta {
+    font-size: 0.76rem;
+  }
+}

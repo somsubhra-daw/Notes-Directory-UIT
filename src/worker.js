@@ -2833,6 +2833,25 @@ function matchesMagicBytes(ext, bytes) {
   }
 }
 
+function sanitizeFolderTreeNode(rawNode, depth = 0) {
+  if (!rawNode || typeof rawNode !== "object" || depth > 6) return null;
+  const files = sanitizeItems(rawNode.files);
+  const folders = [];
+  const rawFolders = Array.isArray(rawNode.folders) ? rawNode.folders : [];
+  for (const child of rawFolders) {
+    if (folders.length >= 60) break;
+    const cleanChild = sanitizeFolderTreeNode(child, depth + 1);
+    if (cleanChild) folders.push(cleanChild);
+  }
+  if (files.length === 0 && folders.length === 0) return null;
+  return {
+    name: cleanText(rawNode.name, 80),
+    description: cleanText(rawNode.description, 160),
+    files,
+    folders,
+  };
+}
+
 function sanitizePayload(payload, fallbackDept) {
   const semesters = [];
   const rawSemesters = Array.isArray(payload.semesters) ? payload.semesters : [];
@@ -2854,12 +2873,14 @@ function sanitizePayload(payload, fallbackDept) {
       });
     }
 
-    if (papers.length === 0) continue;
+    const tree = sanitizeFolderTreeNode(sem && sem.tree, 0);
+    if (papers.length === 0 && !tree) continue;
 
     semesters.push({
       id: cleanText(sem.id, 64) || `sem-${semesters.length + 1}`,
       title: cleanText(sem.title, 80),
       papers,
+      ...(tree ? { tree } : {}),
     });
   }
 
