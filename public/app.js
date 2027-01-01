@@ -968,9 +968,14 @@
       );
     });
 
-    // When searching with no matches in either sub-list, hide cleanly.
-    // When NOT searching, keep Recently Uploaded visible to viewers!
-    if (terms.length > 0 && matchedUnorganised.length === 0 && matchedLatest.length === 0) {
+    // Auto-hide the entire Recently Uploaded section (and shortcut pill) whenever no files exist!
+    const hasAnyRecent = matchedUnorganised.length > 0 || matchedLatest.length > 0;
+    const recentShortcutBtn = document.querySelector('[data-explore="recent"]');
+    if (recentShortcutBtn && !terms.length) {
+      recentShortcutBtn.hidden = !hasAnyRecent;
+    }
+
+    if (!hasAnyRecent) {
       recentSection.hidden = true;
       recentSection.innerHTML = "";
       return 0;
@@ -989,20 +994,15 @@
         `
         : "";
 
-    const unorganisedBody =
-      matchedUnorganised.length > 0
-        ? `<ul class="resource-list">${matchedUnorganised.map((item) => renderResourceItem(item, rawQuery)).join("")}</ul>`
-        : `<p class="recent-empty">No unorganised uploads yet. Have notes or PYQs to share? Click <strong>Upload file</strong> to add them here!</p>`;
-
     const unorganisedBlockHtml =
-      terms.length === 0 || matchedUnorganised.length > 0
+      matchedUnorganised.length > 0
         ? `
           <div class="recent-subgroup">
             <div class="recent-subgroup-head">
               <span class="recent-subgroup-title">Unorganised uploads</span>
-              ${matchedUnorganised.length > 0 ? `<span class="subsection-count">${matchedUnorganised.length}</span>` : ""}
+              <span class="subsection-count">${matchedUnorganised.length}</span>
             </div>
-            ${unorganisedBody}
+            <ul class="resource-list">${matchedUnorganised.map((item) => renderResourceItem(item, rawQuery)).join("")}</ul>
           </div>
         `
         : "";

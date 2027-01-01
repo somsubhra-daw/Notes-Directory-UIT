@@ -1957,7 +1957,7 @@
     const found = [];
     const seen = new Set();
 
-    // 1. Subfolders inside top-level RECENTLY UPLOADED (UNORGANISED)
+    // Only list mini-folders inside top-level RECENTLY UPLOADED (UNORGANISED)
     const rootRecent = state.rootFolders.find((f) => {
       const u = String(f.name || "").toUpperCase();
       return u.startsWith("RECENTLY UPLOADED") || u.includes("UNORGANISED") || u.includes("UNORGANIZED");
@@ -1974,30 +1974,6 @@
         // Non-fatal
       }
     }
-
-    // 2. Also detect any branch-level "UNORGANISED" / "RECENTLY UPLOADED" mini-folders (e.g. IT / Unorganised)
-    const branchFolders = state.rootFolders.filter((f) => !f.isSpecial);
-    await Promise.all(
-      branchFolders.slice(0, 8).map(async (bf) => {
-        try {
-          const res = await fetchFolderCached(bf.id);
-          (res.folders || []).forEach((sub) => {
-            const u = String(sub.name || "").toUpperCase();
-            if (
-              u.startsWith("RECENTLY UPLOADED") ||
-              u.includes("UNORGANISED") ||
-              u.includes("UNORGANIZED")
-            ) {
-              if (seen.has(sub.id)) return;
-              seen.add(sub.id);
-              found.push({ id: sub.id, name: `${bf.name} / ${sub.name}` });
-            }
-          });
-        } catch {
-          // Non-fatal
-        }
-      })
-    );
 
     state.miniPermFolders = found;
     renderRootPermissionCheckboxes();
