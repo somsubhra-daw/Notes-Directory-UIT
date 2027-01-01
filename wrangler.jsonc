@@ -16,14 +16,12 @@
       "binding": "TUTOR_CACHE",
       "id": "28c4e5fe9ad64bdbb112afdf91d52b69"
     }
+  ],
+  "d1_databases": [
+    {
+      "binding": "ADMIN_DB",
+      "database_name": "uit-notes-admin",
+      "database_id": "29960093-b1ec-4544-bf21-7a76e9057066"
+    }
   ]
-  // Bind your Cloudflare D1 database as "ADMIN_DB" either in the Cloudflare Dashboard
-  // (Worker -> Settings -> Bindings -> Add -> D1 Database) OR uncomment below with your real ID:
-  // ,"d1_databases": [
-  //   {
-  //     "binding": "ADMIN_DB",
-  //     "database_name": "uit-notes-admin",
-  //     "database_id": "YOUR_D1_DATABASE_ID"
-  //   }
-  // ]
 }
