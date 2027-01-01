@@ -268,6 +268,14 @@ async function handleWorkerRequest(request, env, ctx) {
       return handleRecentAlertsRequest(request, env, url);
     }
 
+    if (path === "/admin") {
+      return Response.redirect(`${url.origin}/admin.html`, 302);
+    }
+
+    if (path.startsWith("/api/admin/")) {
+      return handleAdminApiRequest(request, env, ctx, url);
+    }
+
     if (path.startsWith("/api/")) {
       return jsonError("Not found", 404);
     }
@@ -276,6 +284,14 @@ async function handleWorkerRequest(request, env, ctx) {
     const headers = new Headers(assetResp.headers);
     if (path === "/tutor.html") {
       headers.set("X-Robots-Tag", "noindex, noarchive, nosnippet, noai, noimageai");
+    } else if (path === "/admin.html") {
+      headers.set("X-Robots-Tag", "noindex, noarchive, nosnippet, noai, noimageai");
+      headers.set("Cache-Control", "no-store");
+      headers.set("Cross-Origin-Opener-Policy", "same-origin-allow-popups");
+      headers.set(
+        "Content-Security-Policy",
+        "default-src 'self'; script-src 'self' https://accounts.google.com; style-src 'self' https://accounts.google.com; font-src 'self'; img-src 'self' data: blob: https://lh3.googleusercontent.com; connect-src 'self' https://accounts.google.com https://www.googleapis.com; frame-src https://accounts.google.com; manifest-src 'self'; worker-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'; upgrade-insecure-requests"
+      );
     } else if (!headers.has("X-Robots-Tag")) {
       headers.set("X-Robots-Tag", "noai, noimageai");
     }
@@ -310,6 +326,8 @@ Allow: /privacy.html
 Allow: /terms.html
 Disallow: /api/
 Disallow: /tutor.html
+Disallow: /admin
+Disallow: /admin.html
 
 # Block automated AI training & bulk scraper crawlers
 User-agent: GPTBot
@@ -3371,4 +3389,1094 @@ async function sendWebPushNotification(sub, payloadObj, vapidPub, vapidPriv, sub
     body: encrypted,
   });
   return resp.status;
+}
+
+/* ==========================================================================
+   Admin Dashboard Backend (Google One Tap JWT + Cloudflare D1 + RBAC + AdminCode.gs)
+   Secrets required:
+     - GOOGLE_CLIENT_ID             : OAuth 2.0 Web Client ID
+     - BOOTSTRAP_SUPER_ADMIN_EMAILS : Comma-separated owner emails (your 2 super admins)
+     - ADMIN_APPS_SCRIPT_URL        : Dedicated AdminCode.gs Web App /exec URL
+     - ADMIN_APPS_SCRIPT_SECRET     : Separate secret matching ADMIN_API_SECRET in AdminCode.gs
+   Binding required:
+     - ADMIN_DB (Cloudflare D1)     : Schema in migrations/0001_admin_schema.sql
+   ========================================================================== */
+
+const ADMIN_SESSION_COOKIE = "uit_admin_session";
+const ADMIN_SESSION_TTL_SECONDS = 60 * 60 * 24; // 24 hours
+const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const GOOGLE_JWKS_URL = "https://www.googleapis.com/oauth2/v3/certs";
+
+function getBootstrapSuperAdmins(env) {
+  const raw = String(env.BOOTSTRAP_SUPER_ADMIN_EMAILS || "").trim();
+  if (!raw) return new Set();
+  return new Set(
+    raw
+      .split(",")
+      .map((s) => s.trim().toLowerCase())
+      .filter((s) => EMAIL_REGEX.test(s))
+  );
+}
+
+function getValidatedAdminUpstream(env) {
+  const rawUrl = String(env.ADMIN_APPS_SCRIPT_URL || "").trim();
+  const secret = String(env.ADMIN_APPS_SCRIPT_SECRET || "").trim();
+  if (!rawUrl || !secret) {
+    return {
+      error: "Admin Drive backend is not configured yet (set ADMIN_APPS_SCRIPT_URL and ADMIN_APPS_SCRIPT_SECRET).",
+      status: 503,
+    };
+  }
+  let parsed;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    return { error: "ADMIN_APPS_SCRIPT_URL is invalid.", status: 503 };
+  }
+  if (parsed.protocol !== "https:" || parsed.hostname !== "script.google.com") {
+    return { error: "ADMIN_APPS_SCRIPT_URL must be a script.google.com HTTPS URL.", status: 503 };
+  }
+  return { upstreamUrl: parsed, secret };
+}
+
+function isSameOriginAdminRequest(request, reqUrl) {
+  const origin = request.headers.get("Origin");
+  if (!origin) return true;
+  if (origin === reqUrl.origin) return true;
+  try {
+    const parsed = new URL(origin);
+    if (
+      (parsed.protocol === "http:" || parsed.protocol === "https:") &&
+      (parsed.hostname === "localhost" || parsed.hostname === "127.0.0.1") &&
+      (reqUrl.hostname === "localhost" || reqUrl.hostname === "127.0.0.1")
+    ) {
+      return true;
+    }
+  } catch {
+    return false;
+  }
+  return false;
+}
+
+function parseCookieValue(cookieHeader, name) {
+  const raw = String(cookieHeader || "");
+  if (!raw) return "";
+  const parts = raw.split(";");
+  for (const part of parts) {
+    const eq = part.indexOf("=");
+    if (eq === -1) continue;
+    const key = part.slice(0, eq).trim();
+    if (key === name) {
+      return part.slice(eq + 1).trim();
+    }
+  }
+  return "";
+}
+
+function buildAdminSessionCookie(token, maxAgeSeconds, reqUrl) {
+  const secureFlag = reqUrl.protocol === "https:" ? "; Secure" : "";
+  return `${ADMIN_SESSION_COOKIE}=${token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAgeSeconds}${secureFlag}`;
+}
+
+function randomHexToken(byteLen = 32) {
+  const bytes = new Uint8Array(byteLen);
+  crypto.getRandomValues(bytes);
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+function decodeBase64UrlJson(segment) {
+  const padded = segment.replace(/-/g, "+").replace(/_/g, "/") + "===".slice((segment.length + 3) % 4);
+  const text = atob(padded);
+  return JSON.parse(text);
+}
+
+async function fetchGoogleJwks(reqUrl) {
+  const cache = caches.default;
+  const cacheKey = new Request(`${reqUrl.origin}/__google_jwks_cache`, { method: "GET" });
+  const cached = await cache.match(cacheKey);
+  if (cached) {
+    return cached.json();
+  }
+  const resp = await fetch(GOOGLE_JWKS_URL, { headers: { Accept: "application/json" } });
+  if (!resp.ok) throw new Error("Unable to fetch Google signing keys");
+  const data = await resp.json();
+  const cc = resp.headers.get("Cache-Control") || "";
+  const m = cc.match(/max-age=(\d+)/i);
+  const ttl = m ? Math.min(3600, Math.max(300, Number(m[1]))) : 900;
+  await cache.put(
+    cacheKey,
+    new Response(JSON.stringify(data), {
+      headers: {
+        "Content-Type": "application/json",
+        "Cache-Control": `public, max-age=${ttl}`,
+      },
+    })
+  );
+  return data;
+}
+
+async function verifyGoogleIdToken(credential, expectedClientId, reqUrl) {
+  const token = String(credential || "").trim();
+  const parts = token.split(".");
+  if (parts.length !== 3) {
+    throw new Error("Malformed Google credential");
+  }
+  const [headerB64, payloadB64, sigB64] = parts;
+  let header;
+  let payload;
+  try {
+    header = decodeBase64UrlJson(headerB64);
+    payload = decodeBase64UrlJson(payloadB64);
+  } catch {
+    throw new Error("Invalid Google credential encoding");
+  }
+
+  if (header.alg !== "RS256" || !header.kid) {
+    throw new Error("Unsupported Google token algorithm");
+  }
+
+  const jwks = await fetchGoogleJwks(reqUrl);
+  const jwk = Array.isArray(jwks && jwks.keys)
+    ? jwks.keys.find((k) => k && k.kid === header.kid && k.kty === "RSA")
+    : null;
+  if (!jwk) {
+    throw new Error("Google signing key not found");
+  }
+
+  const cryptoKey = await crypto.subtle.importKey(
+    "jwk",
+    { kty: jwk.kty, n: jwk.n, e: jwk.e, alg: "RS256", ext: true },
+    { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" },
+    false,
+    ["verify"]
+  );
+
+  const signingInput = new TextEncoder().encode(`${headerB64}.${payloadB64}`);
+  const signature = base64UrlDecodeToBytes(sigB64);
+  const validSig = await crypto.subtle.verify("RSASSA-PKCS1-v1_5", cryptoKey, signature, signingInput);
+  if (!validSig) {
+    throw new Error("Google credential signature check failed");
+  }
+
+  const nowSec = Math.floor(Date.now() / 1000);
+  const skew = 60;
+  if (payload.iss !== "https://accounts.google.com" && payload.iss !== "accounts.google.com") {
+    throw new Error("Invalid Google token issuer");
+  }
+  if (payload.aud !== expectedClientId) {
+    throw new Error("Google token audience mismatch");
+  }
+  if (!Number.isFinite(Number(payload.exp)) || Number(payload.exp) < nowSec - skew) {
+    throw new Error("Google credential has expired");
+  }
+  if (payload.nbf && Number(payload.nbf) > nowSec + skew) {
+    throw new Error("Google credential is not valid yet");
+  }
+  if (payload.email_verified !== true) {
+    throw new Error("Google email address is not verified");
+  }
+
+  const email = String(payload.email || "").trim().toLowerCase();
+  if (!EMAIL_REGEX.test(email)) {
+    throw new Error("Invalid email in Google credential");
+  }
+
+  const rawPic = typeof payload.picture === "string" ? payload.picture.trim() : "";
+  const pictureUrl = rawPic.startsWith("https://lh3.googleusercontent.com/") ? rawPic : "";
+
+  return {
+    email,
+    displayName: cleanText(String(payload.name || ""), 80),
+    pictureUrl,
+  };
+}
+
+async function getAdminSessionUser(request, env) {
+  if (!env.ADMIN_DB) return { error: "Cloudflare D1 binding ADMIN_DB is not configured.", status: 503 };
+  const token = parseCookieValue(request.headers.get("Cookie"), ADMIN_SESSION_COOKIE);
+  if (!token || token.length < 32) {
+    return { error: "Authentication required.", status: 401 };
+  }
+  const tokenHash = await computeSha256Hex(token);
+  const nowSec = Math.floor(Date.now() / 1000);
+
+  const row = await env.ADMIN_DB.prepare(
+    `SELECT a.email, a.role, a.display_name, a.picture_url, a.is_active, a.last_login_at, s.expires_at
+     FROM sessions s
+     JOIN admins a ON a.email = s.email
+     WHERE s.token_hash = ? LIMIT 1`
+  )
+    .bind(tokenHash)
+    .first();
+
+  if (!row || Number(row.expires_at) <= nowSec || Number(row.is_active) !== 1) {
+    return { error: "Session expired or revoked. Please sign in again.", status: 401 };
+  }
+
+  const permsRes = await env.ADMIN_DB.prepare(
+    `SELECT folder_id, folder_name FROM admin_folder_permissions WHERE admin_email = ? ORDER BY folder_name ASC`
+  )
+    .bind(row.email)
+    .all();
+
+  const permissions = Array.isArray(permsRes && permsRes.results)
+    ? permsRes.results.map((p) => ({ folderId: p.folder_id, folderName: p.folder_name }))
+    : [];
+
+  const bootstrapSet = getBootstrapSuperAdmins(env);
+  return {
+    user: {
+      email: row.email,
+      role: row.role,
+      displayName: row.display_name || "",
+      pictureUrl: row.picture_url || "",
+      lastLoginAt: row.last_login_at || "",
+      isBootstrap: bootstrapSet.has(row.email),
+      permissions,
+    },
+    tokenHash,
+  };
+}
+
+async function writeAdminAuditLog(env, actorEmail, action, targetType, targetId = "", targetName = "", details = {}) {
+  if (!env.ADMIN_DB) return;
+  try {
+    await env.ADMIN_DB.prepare(
+      `INSERT INTO audit_logs (actor_email, action, target_type, target_id, target_name, details)
+       VALUES (?, ?, ?, ?, ?, ?)`
+    )
+      .bind(
+        String(actorEmail || "system"),
+        cleanText(action, 48),
+        cleanText(targetType, 24),
+        cleanText(targetId, 120),
+        cleanText(targetName, 160),
+        JSON.stringify(details || {}).slice(0, 800)
+      )
+      .run();
+  } catch {
+    // Non-fatal audit write failure
+  }
+}
+
+async function callAdminAppsScript(env, payload) {
+  const config = getValidatedAdminUpstream(env);
+  if (config.error) return { error: config.error, status: config.status };
+
+  let upstream;
+  try {
+    upstream = await fetch(config.upstreamUrl.toString(), {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Accept: "application/json" },
+      body: JSON.stringify({ ...payload, token: config.secret }),
+      redirect: "follow",
+    });
+  } catch {
+    return { error: "Could not reach Admin Google Apps Script backend.", status: 502 };
+  }
+
+  const data = await upstream.json().catch(() => null);
+  if (!upstream.ok || !data || data.error || !data.ok) {
+    return {
+      error: (data && data.error) || `Admin Drive backend returned HTTP ${upstream.status}.`,
+      status: data && /outside Notes Directory/i.test(String(data.error || "")) ? 403 : 502,
+    };
+  }
+  return { data };
+}
+
+function getPermittedFolderIdSet(user) {
+  return new Set((user.permissions || []).map((p) => p.folderId));
+}
+
+/**
+ * RBAC check for Drive folder/file access.
+ * - super_admin: full access everywhere inside ROOT_FOLDER_ID.
+ * - admin:
+ *   - requireStrictAncestor = false: folderId itself OR any ancestor in ancestorIds must be granted.
+ *   - requireStrictAncestor = true : at least one STRICT ancestor (NOT folderId itself!) must be granted,
+ *     preventing regular admins from renaming/moving/deleting their assigned top-level main folder.
+ */
+function hasFolderPermission(user, folderId, ancestorIds = [], { requireStrictAncestor = false } = {}) {
+  if (user.role === "super_admin") return true;
+  const allowed = getPermittedFolderIdSet(user);
+  if (allowed.size === 0) return false;
+  if (!requireStrictAncestor && folderId && allowed.has(folderId)) return true;
+  if (Array.isArray(ancestorIds)) {
+    for (const aid of ancestorIds) {
+      if (allowed.has(aid)) return true;
+    }
+  }
+  return false;
+}
+
+async function invalidateAllDirectoryCaches(env, ctx, reqUrl) {
+  const edgeCache = caches.default;
+  const tasks = [];
+  const commonDepts = new Set(["CSE", "IT", "ECE", "EE", "CE", "ME", "AEIE"]);
+
+  if (env.TUTOR_CACHE && typeof env.TUTOR_CACHE.list === "function") {
+    try {
+      const listed = await env.TUTOR_CACHE.list({ prefix: "dir_v1_" });
+      for (const k of listed.keys || []) {
+        const dept = k.name.replace(/^dir_v1_/, "");
+        if (dept) commonDepts.add(dept);
+        tasks.push(env.TUTOR_CACHE.delete(k.name).catch(() => {}));
+      }
+    } catch {
+      // Fall back to common departments
+    }
+  }
+
+  for (const d of commonDepts) {
+    tasks.push(
+      edgeCache
+        .delete(new Request(`${reqUrl.origin}/api/directory?dept=${encodeURIComponent(d)}`, { method: "GET" }))
+        .catch(() => {})
+    );
+    if (env.TUTOR_CACHE && typeof env.TUTOR_CACHE.delete === "function") {
+      tasks.push(env.TUTOR_CACHE.delete(`dir_v1_${d}`).catch(() => {}));
+    }
+  }
+
+  if (ctx && typeof ctx.waitUntil === "function") {
+    ctx.waitUntil(Promise.all(tasks));
+  } else {
+    await Promise.all(tasks);
+  }
+}
+
+async function countActiveSuperAdmins(env) {
+  const row = await env.ADMIN_DB.prepare(
+    `SELECT COUNT(*) AS cnt FROM admins WHERE role = 'super_admin' AND is_active = 1`
+  ).first();
+  return Number(row && row.cnt) || 0;
+}
+
+async function handleAdminApiRequest(request, env, ctx, reqUrl) {
+  const path = reqUrl.pathname;
+  const method = request.method;
+
+  // Strict same-origin CSRF guard for all state-changing admin endpoints
+  if (method !== "GET" && method !== "HEAD" && method !== "OPTIONS") {
+    if (!isSameOriginAdminRequest(request, reqUrl)) {
+      return jsonError("Forbidden origin.", 403);
+    }
+  }
+
+  // 1. Public config endpoint (only safe public client ID + configuration flags)
+  if (path === "/api/admin/config" && method === "GET") {
+    const googleClientId = String(env.GOOGLE_CLIENT_ID || "").trim();
+    const adminScriptCfg = getValidatedAdminUpstream(env);
+    return jsonOk({
+      configured: Boolean(googleClientId && env.ADMIN_DB && !adminScriptCfg.error),
+      googleClientId,
+      d1Bound: Boolean(env.ADMIN_DB),
+      adminScriptConfigured: !adminScriptCfg.error,
+    });
+  }
+
+  // 2. Google One Tap sign-in
+  if (path === "/api/admin/auth/google" && method === "POST") {
+    if (!env.ADMIN_DB) {
+      return jsonError("Cloudflare D1 database (ADMIN_DB) is not bound yet.", 503);
+    }
+    const clientId = String(env.GOOGLE_CLIENT_ID || "").trim();
+    if (!clientId) {
+      return jsonError("GOOGLE_CLIENT_ID is not configured in Cloudflare Worker Settings.", 503);
+    }
+
+    let body;
+    try {
+      body = JSON.parse(await request.text());
+    } catch {
+      return jsonError("Invalid JSON request.", 400);
+    }
+
+    let identity;
+    try {
+      identity = await verifyGoogleIdToken(body && body.credential, clientId, reqUrl);
+    } catch (err) {
+      return jsonError(err && err.message ? err.message : "Google sign-in verification failed.", 401);
+    }
+
+    const bootstrapSet = getBootstrapSuperAdmins(env);
+    const isBootstrap = bootstrapSet.has(identity.email);
+
+    if (isBootstrap) {
+      await env.ADMIN_DB.prepare(
+        `INSERT INTO admins (email, role, display_name, picture_url, is_active, added_by, last_login_at, updated_at)
+         VALUES (?, 'super_admin', ?, ?, 1, 'bootstrap', datetime('now'), datetime('now'))
+         ON CONFLICT(email) DO UPDATE SET
+           role = 'super_admin',
+           is_active = 1,
+           display_name = excluded.display_name,
+           picture_url = excluded.picture_url,
+           last_login_at = datetime('now'),
+           updated_at = datetime('now')`
+      )
+        .bind(identity.email, identity.displayName, identity.pictureUrl)
+        .run();
+    } else {
+      const existing = await env.ADMIN_DB.prepare(
+        `SELECT email, role, is_active FROM admins WHERE email = ? LIMIT 1`
+      )
+        .bind(identity.email)
+        .first();
+      if (!existing || Number(existing.is_active) !== 1) {
+        return jsonError(
+          `Access denied: ${identity.email} is not authorized. Ask a Super Admin to add your email.`,
+          403
+        );
+      }
+      await env.ADMIN_DB.prepare(
+        `UPDATE admins SET display_name = ?, picture_url = ?, last_login_at = datetime('now'), updated_at = datetime('now') WHERE email = ?`
+      )
+        .bind(identity.displayName, identity.pictureUrl, identity.email)
+        .run();
+    }
+
+    // Create opaque server-side session token (hash stored in D1)
+    const token = randomHexToken(32);
+    const tokenHash = await computeSha256Hex(token);
+    const nowSec = Math.floor(Date.now() / 1000);
+    const expiresAt = nowSec + ADMIN_SESSION_TTL_SECONDS;
+    const ua = cleanText(request.headers.get("User-Agent") || "", 180);
+
+    await env.ADMIN_DB.prepare(`DELETE FROM sessions WHERE expires_at <= ?`).bind(nowSec).run();
+    await env.ADMIN_DB.prepare(
+      `INSERT INTO sessions (token_hash, email, expires_at, user_agent) VALUES (?, ?, ?, ?)`
+    )
+      .bind(tokenHash, identity.email, expiresAt, ua)
+      .run();
+
+    const userRow = await env.ADMIN_DB.prepare(
+      `SELECT email, role, display_name, picture_url, last_login_at FROM admins WHERE email = ? LIMIT 1`
+    )
+      .bind(identity.email)
+      .first();
+
+    const permsRes = await env.ADMIN_DB.prepare(
+      `SELECT folder_id, folder_name FROM admin_folder_permissions WHERE admin_email = ? ORDER BY folder_name ASC`
+    )
+      .bind(identity.email)
+      .all();
+
+    await writeAdminAuditLog(env, identity.email, "login", "admin", identity.email, identity.email);
+
+    return jsonOk(
+      {
+        ok: true,
+        user: {
+          email: userRow.email,
+          role: userRow.role,
+          displayName: userRow.display_name || "",
+          pictureUrl: userRow.picture_url || "",
+          lastLoginAt: userRow.last_login_at || "",
+          isBootstrap,
+          permissions: (permsRes.results || []).map((p) => ({
+            folderId: p.folder_id,
+            folderName: p.folder_name,
+          })),
+        },
+      },
+      {
+        "Set-Cookie": buildAdminSessionCookie(token, ADMIN_SESSION_TTL_SECONDS, reqUrl),
+        "Cache-Control": "no-store",
+      }
+    );
+  }
+
+  // 3. Logout
+  if (path === "/api/admin/auth/logout" && method === "POST") {
+    if (env.ADMIN_DB) {
+      const token = parseCookieValue(request.headers.get("Cookie"), ADMIN_SESSION_COOKIE);
+      if (token) {
+        const hash = await computeSha256Hex(token);
+        await env.ADMIN_DB.prepare(`DELETE FROM sessions WHERE token_hash = ?`).bind(hash).run();
+      }
+    }
+    return jsonOk(
+      { ok: true },
+      {
+        "Set-Cookie": buildAdminSessionCookie("", 0, reqUrl),
+        "Cache-Control": "no-store",
+      }
+    );
+  }
+
+  // Require valid authenticated D1 session for all remaining /api/admin/* endpoints
+  const auth = await getAdminSessionUser(request, env);
+  if (auth.error) {
+    return jsonError(auth.error, auth.status);
+  }
+  const user = auth.user;
+
+  // 4. Current user profile
+  if (path === "/api/admin/me" && method === "GET") {
+    return jsonOk({ ok: true, user });
+  }
+
+  // 5. Super Admin ONLY: Users, Role Changes, Permissions, Audit Log
+  if (path === "/api/admin/users" && method === "GET") {
+    if (user.role !== "super_admin") return jsonError("Super Admin access required.", 403);
+    const bootstrapSet = getBootstrapSuperAdmins(env);
+    const adminsRes = await env.ADMIN_DB.prepare(
+      `SELECT email, role, display_name, picture_url, is_active, added_by, created_at, last_login_at
+       FROM admins ORDER BY CASE WHEN role = 'super_admin' THEN 0 ELSE 1 END, email ASC`
+    ).all();
+    const permsRes = await env.ADMIN_DB.prepare(
+      `SELECT admin_email, folder_id, folder_name FROM admin_folder_permissions ORDER BY folder_name ASC`
+    ).all();
+
+    const permsByEmail = new Map();
+    for (const p of permsRes.results || []) {
+      if (!permsByEmail.has(p.admin_email)) permsByEmail.set(p.admin_email, []);
+      permsByEmail.get(p.admin_email).push({ folderId: p.folder_id, folderName: p.folder_name });
+    }
+
+    const users = (adminsRes.results || []).map((a) => ({
+      email: a.email,
+      role: a.role,
+      displayName: a.display_name || "",
+      pictureUrl: a.picture_url || "",
+      isActive: Number(a.is_active) === 1,
+      isBootstrap: bootstrapSet.has(a.email),
+      addedBy: a.added_by || "",
+      createdAt: a.created_at || "",
+      lastLoginAt: a.last_login_at || "",
+      permissions: permsByEmail.get(a.email) || [],
+    }));
+    return jsonOk({ ok: true, users });
+  }
+
+  if (path === "/api/admin/users" && method === "POST") {
+    if (user.role !== "super_admin") return jsonError("Super Admin access required.", 403);
+    let body;
+    try {
+      body = JSON.parse(await request.text());
+    } catch {
+      return jsonError("Invalid JSON.", 400);
+    }
+
+    const email = String((body && body.email) || "").trim().toLowerCase();
+    const role = body && body.role === "super_admin" ? "super_admin" : "admin";
+    const permissions = Array.isArray(body && body.permissions) ? body.permissions : [];
+
+    if (!EMAIL_REGEX.test(email) || email.length > 120) {
+      return jsonError("Please enter a valid Google email address.", 400);
+    }
+
+    await env.ADMIN_DB.prepare(
+      `INSERT INTO admins (email, role, is_active, added_by, updated_at)
+       VALUES (?, ?, 1, ?, datetime('now'))
+       ON CONFLICT(email) DO UPDATE SET role = excluded.role, is_active = 1, updated_at = datetime('now')`
+    )
+      .bind(email, role, user.email)
+      .run();
+
+    if (role === "admin") {
+      const stmts = [
+        env.ADMIN_DB.prepare(`DELETE FROM admin_folder_permissions WHERE admin_email = ?`).bind(email),
+      ];
+      for (const p of permissions.slice(0, 40)) {
+        const fid = cleanText(p && p.folderId, 80);
+        const fname = cleanText(p && p.folderName, 80);
+        if (!FILE_ID_REGEX.test(fid)) continue;
+        stmts.push(
+          env.ADMIN_DB.prepare(
+            `INSERT OR IGNORE INTO admin_folder_permissions (admin_email, folder_id, folder_name, granted_by)
+             VALUES (?, ?, ?, ?)`
+          ).bind(email, fid, fname || fid, user.email)
+        );
+      }
+      await env.ADMIN_DB.batch(stmts);
+    } else {
+      await env.ADMIN_DB.prepare(`DELETE FROM admin_folder_permissions WHERE admin_email = ?`).bind(email).run();
+    }
+
+    await writeAdminAuditLog(env, user.email, "add_admin", "admin", email, email, {
+      role,
+      folderCount: role === "admin" ? permissions.length : "all",
+    });
+    return jsonOk({ ok: true, email, role });
+  }
+
+  const userPermsMatch = path.match(/^\/api\/admin\/users\/([^/]+)\/permissions$/);
+  if (userPermsMatch && method === "PUT") {
+    if (user.role !== "super_admin") return jsonError("Super Admin access required.", 403);
+    const targetEmail = decodeURIComponent(userPermsMatch[1]).trim().toLowerCase();
+    if (!EMAIL_REGEX.test(targetEmail)) return jsonError("Invalid email.", 400);
+
+    const targetRow = await env.ADMIN_DB.prepare(`SELECT email, role FROM admins WHERE email = ? LIMIT 1`)
+      .bind(targetEmail)
+      .first();
+    if (!targetRow) return jsonError("Admin user not found.", 404);
+
+    let body;
+    try {
+      body = JSON.parse(await request.text());
+    } catch {
+      return jsonError("Invalid JSON.", 400);
+    }
+    const permissions = Array.isArray(body && body.permissions) ? body.permissions : [];
+
+    const stmts = [
+      env.ADMIN_DB.prepare(`DELETE FROM admin_folder_permissions WHERE admin_email = ?`).bind(targetEmail),
+    ];
+    const savedNames = [];
+    for (const p of permissions.slice(0, 40)) {
+      const fid = cleanText(p && p.folderId, 80);
+      const fname = cleanText(p && p.folderName, 80);
+      if (!FILE_ID_REGEX.test(fid)) continue;
+      savedNames.push(fname || fid);
+      stmts.push(
+        env.ADMIN_DB.prepare(
+          `INSERT OR IGNORE INTO admin_folder_permissions (admin_email, folder_id, folder_name, granted_by)
+           VALUES (?, ?, ?, ?)`
+        ).bind(targetEmail, fid, fname || fid, user.email)
+      );
+    }
+    await env.ADMIN_DB.batch(stmts);
+    await writeAdminAuditLog(env, user.email, "grant_permissions", "permission", targetEmail, targetEmail, {
+      folders: savedNames,
+    });
+    return jsonOk({ ok: true, email: targetEmail, folders: savedNames });
+  }
+
+  const userMatch = path.match(/^\/api\/admin\/users\/([^/]+)$/);
+  if (userMatch && method === "PATCH") {
+    if (user.role !== "super_admin") return jsonError("Super Admin access required.", 403);
+    const targetEmail = decodeURIComponent(userMatch[1]).trim().toLowerCase();
+    if (!EMAIL_REGEX.test(targetEmail)) return jsonError("Invalid email.", 400);
+
+    const targetRow = await env.ADMIN_DB.prepare(
+      `SELECT email, role, is_active FROM admins WHERE email = ? LIMIT 1`
+    )
+      .bind(targetEmail)
+      .first();
+    if (!targetRow) return jsonError("Admin user not found.", 404);
+
+    let body;
+    try {
+      body = JSON.parse(await request.text());
+    } catch {
+      return jsonError("Invalid JSON.", 400);
+    }
+
+    const bootstrapSet = getBootstrapSuperAdmins(env);
+    const nextRole =
+      body && (body.role === "super_admin" || body.role === "admin") ? body.role : targetRow.role;
+    const nextActive =
+      body && typeof body.isActive === "boolean" ? (body.isActive ? 1 : 0) : Number(targetRow.is_active);
+
+    if (bootstrapSet.has(targetEmail) && (nextRole !== "super_admin" || nextActive !== 1)) {
+      return jsonError("Owner bootstrap Super Admin accounts cannot be demoted or disabled.", 409);
+    }
+
+    if (
+      targetRow.role === "super_admin" &&
+      Number(targetRow.is_active) === 1 &&
+      (nextRole !== "super_admin" || nextActive !== 1)
+    ) {
+      const cnt = await countActiveSuperAdmins(env);
+      if (cnt <= 1) {
+        return jsonError("Cannot demote or disable the last active Super Admin.", 409);
+      }
+    }
+
+    await env.ADMIN_DB.prepare(
+      `UPDATE admins SET role = ?, is_active = ?, updated_at = datetime('now') WHERE email = ?`
+    )
+      .bind(nextRole, nextActive, targetEmail)
+      .run();
+
+    if (nextActive === 0) {
+      await env.ADMIN_DB.prepare(`DELETE FROM sessions WHERE email = ?`).bind(targetEmail).run();
+    }
+
+    await writeAdminAuditLog(env, user.email, "update_admin", "admin", targetEmail, targetEmail, {
+      role: nextRole,
+      isActive: nextActive === 1,
+    });
+    return jsonOk({ ok: true, email: targetEmail, role: nextRole, isActive: nextActive === 1 });
+  }
+
+  if (userMatch && method === "DELETE") {
+    if (user.role !== "super_admin") return jsonError("Super Admin access required.", 403);
+    const targetEmail = decodeURIComponent(userMatch[1]).trim().toLowerCase();
+    if (!EMAIL_REGEX.test(targetEmail)) return jsonError("Invalid email.", 400);
+
+    const bootstrapSet = getBootstrapSuperAdmins(env);
+    if (bootstrapSet.has(targetEmail)) {
+      return jsonError("Owner bootstrap Super Admin accounts cannot be removed.", 409);
+    }
+
+    const targetRow = await env.ADMIN_DB.prepare(
+      `SELECT email, role, is_active FROM admins WHERE email = ? LIMIT 1`
+    )
+      .bind(targetEmail)
+      .first();
+    if (!targetRow) return jsonError("Admin user not found.", 404);
+
+    if (targetRow.role === "super_admin" && Number(targetRow.is_active) === 1) {
+      const cnt = await countActiveSuperAdmins(env);
+      if (cnt <= 1) {
+        return jsonError("Cannot remove the last active Super Admin.", 409);
+      }
+    }
+
+    await env.ADMIN_DB.prepare(`DELETE FROM admins WHERE email = ?`).bind(targetEmail).run();
+    await writeAdminAuditLog(env, user.email, "remove_admin", "admin", targetEmail, targetEmail);
+    return jsonOk({ ok: true, email: targetEmail });
+  }
+
+  if (path === "/api/admin/audit" && method === "GET") {
+    if (user.role !== "super_admin") return jsonError("Super Admin access required.", 403);
+    const limitRaw = Number(reqUrl.searchParams.get("limit") || "60");
+    const limit = Math.min(200, Math.max(10, Number.isFinite(limitRaw) ? Math.floor(limitRaw) : 60));
+    const actionFilter = cleanText(reqUrl.searchParams.get("action") || "", 48);
+
+    const res = actionFilter
+      ? await env.ADMIN_DB.prepare(
+          `SELECT id, actor_email, action, target_type, target_id, target_name, details, created_at
+           FROM audit_logs WHERE action = ? ORDER BY id DESC LIMIT ?`
+        )
+          .bind(actionFilter, limit)
+          .all()
+      : await env.ADMIN_DB.prepare(
+          `SELECT id, actor_email, action, target_type, target_id, target_name, details, created_at
+           FROM audit_logs ORDER BY id DESC LIMIT ?`
+        )
+          .bind(limit)
+          .all();
+
+    return jsonOk({
+      ok: true,
+      logs: (res.results || []).map((r) => ({
+        id: r.id,
+        actorEmail: r.actor_email,
+        action: r.action,
+        targetType: r.target_type,
+        targetId: r.target_id,
+        targetName: r.target_name,
+        details: r.details,
+        createdAt: r.created_at,
+      })),
+    });
+  }
+
+  // 6. Drive Folder & File Management (both Super Admin & scoped Admin)
+  if (path === "/api/admin/folders/root" && method === "GET") {
+    const res = await callAdminAppsScript(env, { action: "admin_list_root" });
+    if (res.error) return jsonError(res.error, res.status);
+
+    const allFolders = Array.isArray(res.data.folders) ? res.data.folders : [];
+    const allowedSet = getPermittedFolderIdSet(user);
+    const visibleFolders =
+      user.role === "super_admin"
+        ? allFolders
+        : allFolders.filter((f) => allowedSet.has(f.id));
+
+    return jsonOk({
+      ok: true,
+      rootId: user.role === "super_admin" ? res.data.rootId : "",
+      rootName: user.role === "super_admin" ? res.data.rootName : "Assigned Folders",
+      folders: visibleFolders,
+    });
+  }
+
+  if (path === "/api/admin/folders" && method === "GET") {
+    const folderId = cleanText(reqUrl.searchParams.get("id") || "", 80);
+    if (!FILE_ID_REGEX.test(folderId)) return jsonError("Invalid folder ID.", 400);
+
+    const res = await callAdminAppsScript(env, { action: "admin_list_folder", folderId });
+    if (res.error) return jsonError(res.error, res.status);
+
+    const ancestorIds = Array.isArray(res.data.ancestorIds) ? res.data.ancestorIds : [];
+    if (!hasFolderPermission(user, folderId, ancestorIds, { requireStrictAncestor: false })) {
+      return jsonError("You do not have permission to access this folder.", 403);
+    }
+
+    // Trim breadcrumbs for regular admins so they only see from their granted main folder onward
+    let breadcrumbs = Array.isArray(res.data.breadcrumbs) ? res.data.breadcrumbs : [];
+    if (user.role !== "super_admin") {
+      const allowedSet = getPermittedFolderIdSet(user);
+      const startIdx = breadcrumbs.findIndex((c) => allowedSet.has(c.id));
+      if (startIdx >= 0) breadcrumbs = breadcrumbs.slice(startIdx);
+    }
+
+    const canMutateSelf = hasFolderPermission(user, folderId, ancestorIds, {
+      requireStrictAncestor: true,
+    });
+
+    return jsonOk({
+      ok: true,
+      folder: res.data.folder,
+      isRoot: Boolean(res.data.isRoot),
+      canMutateSelf,
+      breadcrumbs,
+      folders: Array.isArray(res.data.folders) ? res.data.folders : [],
+      files: Array.isArray(res.data.files) ? res.data.files : [],
+    });
+  }
+
+  if (path === "/api/admin/folders" && method === "POST") {
+    let body;
+    try {
+      body = JSON.parse(await request.text());
+    } catch {
+      return jsonError("Invalid JSON.", 400);
+    }
+    const parentId = cleanText(body && body.parentId, 80);
+    const name = cleanText(body && body.name, 80);
+    const description = cleanText(body && body.description, 160);
+    if (!FILE_ID_REGEX.test(parentId) || !name) {
+      return jsonError("Parent folder ID and folder name are required.", 400);
+    }
+
+    // Verify access BEFORE creating the folder
+    const inspect = await callAdminAppsScript(env, {
+      action: "admin_inspect_item",
+      itemId: parentId,
+      itemType: "folder",
+    });
+    if (inspect.error) return jsonError(inspect.error, inspect.status);
+    if (!hasFolderPermission(user, parentId, inspect.data.ancestorIds, { requireStrictAncestor: false })) {
+      return jsonError("You do not have permission to create folders here.", 403);
+    }
+
+    const created = await callAdminAppsScript(env, {
+      action: "admin_create_folder",
+      parentId,
+      name,
+      description,
+    });
+    if (created.error) return jsonError(created.error, created.status);
+
+    await writeAdminAuditLog(
+      env,
+      user.email,
+      "create_folder",
+      "folder",
+      created.data.folder.id,
+      created.data.folder.name,
+      { parentId, description }
+    );
+    await invalidateAllDirectoryCaches(env, ctx, reqUrl);
+    return jsonOk({ ok: true, folder: created.data.folder });
+  }
+
+  const itemMatch = path.match(/^\/api\/admin\/items\/([^/]+)$/);
+  if (itemMatch && method === "PATCH") {
+    const itemId = cleanText(decodeURIComponent(itemMatch[1]), 80);
+    if (!FILE_ID_REGEX.test(itemId)) return jsonError("Invalid item ID.", 400);
+
+    let body;
+    try {
+      body = JSON.parse(await request.text());
+    } catch {
+      return jsonError("Invalid JSON.", 400);
+    }
+    const itemType = body && body.itemType === "file" ? "file" : "folder";
+
+    const inspect = await callAdminAppsScript(env, {
+      action: "admin_inspect_item",
+      itemId,
+      itemType,
+    });
+    if (inspect.error) return jsonError(inspect.error, inspect.status);
+
+    // Admins CANNOT rename/edit their top-level granted main folder — only items strictly inside it!
+    if (!hasFolderPermission(user, itemId, inspect.data.ancestorIds, { requireStrictAncestor: true })) {
+      return jsonError("You can only modify subfolders and files inside your assigned folder.", 403);
+    }
+
+    const res = await callAdminAppsScript(env, {
+      action: "admin_rename_item",
+      itemId,
+      itemType,
+      name: typeof (body && body.name) === "string" ? body.name : "",
+      description: typeof (body && body.description) === "string" ? body.description : undefined,
+    });
+    if (res.error) return jsonError(res.error, res.status);
+
+    await writeAdminAuditLog(env, user.email, "update_item", itemType, itemId, res.data.item.name, {
+      description: body && typeof body.description === "string" ? body.description.slice(0, 120) : undefined,
+    });
+    await invalidateAllDirectoryCaches(env, ctx, reqUrl);
+    return jsonOk({ ok: true, itemType: res.data.itemType, item: res.data.item });
+  }
+
+  if (path === "/api/admin/items/move" && method === "POST") {
+    let body;
+    try {
+      body = JSON.parse(await request.text());
+    } catch {
+      return jsonError("Invalid JSON.", 400);
+    }
+    const itemId = cleanText(body && body.itemId, 80);
+    const targetFolderId = cleanText(body && body.targetFolderId, 80);
+    const itemType = body && body.itemType === "file" ? "file" : "folder";
+    if (!FILE_ID_REGEX.test(itemId) || !FILE_ID_REGEX.test(targetFolderId)) {
+      return jsonError("Invalid item or destination folder ID.", 400);
+    }
+
+    const [srcInspect, dstInspect] = await Promise.all([
+      callAdminAppsScript(env, { action: "admin_inspect_item", itemId, itemType }),
+      callAdminAppsScript(env, { action: "admin_inspect_item", itemId: targetFolderId, itemType: "folder" }),
+    ]);
+    if (srcInspect.error) return jsonError(srcInspect.error, srcInspect.status);
+    if (dstInspect.error) return jsonError(dstInspect.error, dstInspect.status);
+
+    if (!hasFolderPermission(user, itemId, srcInspect.data.ancestorIds, { requireStrictAncestor: true })) {
+      return jsonError("You cannot move this item.", 403);
+    }
+    if (!hasFolderPermission(user, targetFolderId, dstInspect.data.ancestorIds, { requireStrictAncestor: false })) {
+      return jsonError("You do not have permission to move items into that destination folder.", 403);
+    }
+
+    const res = await callAdminAppsScript(env, {
+      action: "admin_move_item",
+      itemId,
+      itemType,
+      targetFolderId,
+    });
+    if (res.error) return jsonError(res.error, res.status);
+
+    await writeAdminAuditLog(env, user.email, "move_item", itemType, itemId, res.data.name, {
+      targetFolderId,
+      targetFolderName: res.data.targetFolderName,
+    });
+    await invalidateAllDirectoryCaches(env, ctx, reqUrl);
+    return jsonOk({ ok: true, itemId, targetFolderId, targetFolderName: res.data.targetFolderName });
+  }
+
+  if (itemMatch && method === "DELETE") {
+    const itemId = cleanText(decodeURIComponent(itemMatch[1]), 80);
+    const itemType = reqUrl.searchParams.get("type") === "file" ? "file" : "folder";
+    if (!FILE_ID_REGEX.test(itemId)) return jsonError("Invalid item ID.", 400);
+
+    const inspect = await callAdminAppsScript(env, {
+      action: "admin_inspect_item",
+      itemId,
+      itemType,
+    });
+    if (inspect.error) return jsonError(inspect.error, inspect.status);
+
+    if (!hasFolderPermission(user, itemId, inspect.data.ancestorIds, { requireStrictAncestor: true })) {
+      return jsonError("You can only delete subfolders and files inside your assigned folder.", 403);
+    }
+
+    const res = await callAdminAppsScript(env, {
+      action: "admin_trash_item",
+      itemId,
+      itemType,
+    });
+    if (res.error) return jsonError(res.error, res.status);
+
+    await writeAdminAuditLog(env, user.email, "trash_item", itemType, itemId, res.data.name);
+    await invalidateAllDirectoryCaches(env, ctx, reqUrl);
+    return jsonOk({ ok: true, itemId, name: res.data.name });
+  }
+
+  if (path === "/api/admin/upload-init" && method === "POST") {
+    let body;
+    try {
+      body = JSON.parse(await request.text());
+    } catch {
+      return jsonError("Invalid JSON.", 400);
+    }
+
+    const folderId = cleanText(body && body.folderId, 80);
+    const safeName = sanitizeFileName(body && body.fileName);
+    const extMatch = safeName.match(/\.([a-z0-9]+)$/i);
+    if (!FILE_ID_REGEX.test(folderId)) return jsonError("Invalid folder ID.", 400);
+    if (!extMatch || !ALLOWED_TYPES[extMatch[1].toLowerCase()]) {
+      return jsonError("Only image and document files are allowed.", 400);
+    }
+
+    const fileSize = Number(body && body.fileSize);
+    if (!Number.isFinite(fileSize) || fileSize <= 0 || fileSize > MAX_UPLOAD_BYTES) {
+      return jsonError("File must be between 1 byte and 50 MB.", 400);
+    }
+
+    const inspect = await callAdminAppsScript(env, {
+      action: "admin_inspect_item",
+      itemId: folderId,
+      itemType: "folder",
+    });
+    if (inspect.error) return jsonError(inspect.error, inspect.status);
+    if (!hasFolderPermission(user, folderId, inspect.data.ancestorIds, { requireStrictAncestor: false })) {
+      return jsonError("You do not have permission to upload into this folder.", 403);
+    }
+
+    const ext = extMatch[1].toLowerCase();
+    const rawMime = typeof body.mimeType === "string" ? body.mimeType.trim().toLowerCase() : "";
+    const safeMime = ALLOWED_TYPES[ext].includes(rawMime) ? rawMime : ALLOWED_TYPES[ext][0];
+
+    const res = await callAdminAppsScript(env, {
+      action: "admin_upload_init",
+      folderId,
+      fileName: safeName,
+      mimeType: safeMime,
+      fileSize: Math.floor(fileSize),
+      description: cleanText(body && body.description, 120),
+      origin: reqUrl.origin,
+    });
+    if (res.error) return jsonError(res.error, res.status);
+
+    let safeUploadUrl = "";
+    try {
+      const parsed = new URL(res.data.uploadUrl);
+      if (parsed.protocol === "https:" && parsed.hostname === "www.googleapis.com") {
+        safeUploadUrl = parsed.toString();
+      }
+    } catch {
+      safeUploadUrl = "";
+    }
+    if (!safeUploadUrl) return jsonError("Invalid upload session URL.", 502);
+
+    return jsonOk({
+      ok: true,
+      uploadUrl: safeUploadUrl,
+      fileName: res.data.fileName,
+      mimeType: res.data.mimeType,
+      folderId,
+    });
+  }
+
+  if (path === "/api/admin/upload-finish" && method === "POST") {
+    let body;
+    try {
+      body = JSON.parse(await request.text());
+    } catch {
+      return jsonError("Invalid JSON.", 400);
+    }
+    const folderId = cleanText(body && body.folderId, 80);
+    const fileId = cleanText(body && body.fileId, 80);
+    if (!FILE_ID_REGEX.test(folderId) || !FILE_ID_REGEX.test(fileId)) {
+      return jsonError("Invalid folder or file ID.", 400);
+    }
+
+    const res = await callAdminAppsScript(env, {
+      action: "admin_upload_finish",
+      folderId,
+      fileId,
+    });
+    if (res.error) return jsonError(res.error, res.status);
+    if (!hasFolderPermission(user, folderId, res.data.ancestorIds, { requireStrictAncestor: false })) {
+      return jsonError("You do not have permission for this folder.", 403);
+    }
+
+    await writeAdminAuditLog(env, user.email, "upload_file", "file", fileId, res.data.file.name, {
+      folderId,
+      folderName: res.data.folderName,
+      size: res.data.file.size,
+    });
+    await invalidateAllDirectoryCaches(env, ctx, reqUrl);
+    return jsonOk({ ok: true, file: res.data.file });
+  }
+
+  return jsonError("Admin endpoint not found.", 404);
 }

@@ -1,0 +1,289 @@
+<!DOCTYPE html>
+<!--
+  Copyright (c) 2026 Somsubhra Daw
+  SPDX-License-Identifier: Elastic-2.0
+  Use of this source code is governed by the Elastic License 2.0
+  that can be found in the LICENSE file.
+-->
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="referrer" content="no-referrer" />
+  <meta name="robots" content="noindex, noarchive, nosnippet, noai, noimageai" />
+  <meta name="color-scheme" content="dark light" />
+  <meta name="theme-color" content="#0B0B0B" />
+  <title>Admin Console — UIT BU Notes Directory</title>
+  <link rel="icon" type="image/png" href="Logo_of_UIT.png" />
+  <link rel="stylesheet" href="styles.css" />
+  <link rel="stylesheet" href="admin.css" />
+  <script src="https://accounts.google.com/gsi/client" async defer></script>
+</head>
+<body class="admin-body">
+  <div class="top-glow-light" aria-hidden="true"></div>
+
+  <!-- Unauthenticated Google One Tap Gate -->
+  <main id="adminLoginView" class="admin-login-shell">
+    <section class="admin-login-card" aria-labelledby="adminLoginHeading">
+      <div class="admin-login-brand">
+        <span class="admin-logo-wrap">
+          <img src="Logo_of_UIT.png" alt="UIT Burdwan University Logo" class="logo-img" />
+        </span>
+        <span class="admin-login-pill">Invite-Only · Google One Tap</span>
+      </div>
+      <h1 id="adminLoginHeading" class="admin-login-title">Admin Console</h1>
+      <p class="admin-login-sub">
+        Manage folders, subfolders, and direct uploads for <strong>UIT BU Notes Directory</strong>. Only pre-approved Admins and Super Admins can sign in.
+      </p>
+
+      <div id="adminSetupBanner" class="admin-alert admin-alert-warn" hidden></div>
+      <div id="adminLoginError" class="admin-alert admin-alert-error" role="alert" hidden></div>
+
+      <div id="adminAuthSpinner" class="admin-spinner-row" hidden>
+        <span class="admin-spinner" aria-hidden="true"></span>
+        <span>Verifying Google account…</span>
+      </div>
+
+      <div id="gsiButtonSlot" class="admin-gsi-slot" aria-label="Sign in with Google"></div>
+
+      <p class="admin-login-footnote">
+        No passwords are used. Sign-in is verified server-side with Cloudflare D1.
+        <br />
+        <a href="/" class="admin-inline-link">Back to public Notes Directory</a>
+      </p>
+    </section>
+  </main>
+
+  <!-- Authenticated Admin Workspace -->
+  <div id="adminAppView" class="admin-app" hidden>
+    <header class="admin-header">
+      <div class="admin-header-inner">
+        <a href="/" class="admin-brand" title="Open public Notes Directory">
+          <span class="admin-logo-wrap admin-logo-sm">
+            <img src="Logo_of_UIT.png" alt="UIT Logo" class="logo-img" />
+          </span>
+          <span class="admin-brand-text">
+            <span class="admin-brand-title">Admin Console</span>
+            <span class="admin-brand-sub">UIT BU Notes</span>
+          </span>
+        </a>
+
+        <div class="admin-header-right">
+          <span id="userRoleBadge" class="admin-role-badge">ADMIN</span>
+          <div class="admin-user-chip">
+            <img id="userAvatarImg" class="admin-user-avatar" alt="" hidden />
+            <span id="userAvatarFallback" class="admin-user-avatar admin-avatar-fallback" aria-hidden="true">A</span>
+            <span id="userEmailLabel" class="admin-user-email"></span>
+          </div>
+          <a href="/" class="admin-btn admin-btn-ghost admin-btn-sm">Site</a>
+          <button type="button" id="adminLogoutBtn" class="admin-btn admin-btn-outline admin-btn-sm">Sign Out</button>
+        </div>
+      </div>
+    </header>
+
+    <div class="admin-shell">
+      <!-- Primary Navigation Tabs -->
+      <nav class="admin-tabs" aria-label="Admin sections">
+        <button type="button" class="admin-tab is-active" data-admin-tab="drive">Drive Manager</button>
+        <button type="button" class="admin-tab" data-admin-tab="users" id="usersTabBtn" hidden>Admins &amp; Permissions</button>
+        <button type="button" class="admin-tab" data-admin-tab="audit" id="auditTabBtn" hidden>Audit Log</button>
+      </nav>
+
+      <!-- Global inline alert / toast banner -->
+      <div id="adminToast" class="admin-toast" role="status" aria-live="polite" hidden></div>
+
+      <!-- TAB 1: Drive Manager -->
+      <section id="tabDrive" class="admin-panel" aria-label="Drive Folder Manager">
+        <div class="admin-card admin-toolbar-card">
+          <div class="admin-breadcrumbs-row">
+            <nav id="adminBreadcrumbs" class="admin-breadcrumbs" aria-label="Folder path"></nav>
+            <button type="button" id="driveRefreshBtn" class="admin-btn admin-btn-ghost admin-btn-sm">Refresh</button>
+          </div>
+
+          <div class="admin-drive-actions">
+            <input
+              type="search"
+              id="driveFilterInput"
+              class="admin-input admin-search-input"
+              placeholder="Filter items in this folder…"
+              aria-label="Filter items in current folder"
+            />
+            <div class="admin-action-group">
+              <button type="button" id="newFolderBtn" class="admin-btn admin-btn-outline" disabled>New Folder</button>
+              <button type="button" id="uploadTriggerBtn" class="admin-btn admin-btn-primary" disabled>Upload Files</button>
+              <input type="file" id="adminFileInput" multiple hidden accept=".pdf,.doc,.docx,.ppt,.pptx,.xls,.xlsx,.odt,.odp,.ods,.rtf,.txt,.md,.csv,.jpg,.jpeg,.png,.webp,.gif,.bmp,.tif,.tiff,.avif,.heic,.heif" />
+            </div>
+          </div>
+
+          <!-- Upload Dropzone (active when inside a writable folder) -->
+          <div id="adminDropZone" class="admin-dropzone" hidden>
+            <span>Drop up to 10 files (max 50 MB each) to upload directly into <strong id="dropTargetName">this folder</strong></span>
+          </div>
+
+          <!-- Upload Queue with Progress Bars -->
+          <div id="adminUploadQueue" class="admin-upload-queue" hidden></div>
+        </div>
+
+        <div id="driveStatusBanner" class="admin-alert admin-alert-info" hidden></div>
+
+        <!-- Folders Section -->
+        <div class="admin-section">
+          <div class="admin-section-head">
+            <h2 class="admin-section-title">Folders</h2>
+            <span id="folderCountLabel" class="admin-count-pill">0</span>
+          </div>
+          <div id="foldersGrid" class="admin-folders-grid"></div>
+        </div>
+
+        <!-- Files Section -->
+        <div class="admin-section" id="filesSection" hidden>
+          <div class="admin-section-head">
+            <h2 class="admin-section-title">Files</h2>
+            <span id="fileCountLabel" class="admin-count-pill">0</span>
+          </div>
+          <div id="filesList" class="admin-files-list"></div>
+        </div>
+      </section>
+
+      <!-- TAB 2: Admins & Permissions (Super Admin Only) -->
+      <section id="tabUsers" class="admin-panel" aria-label="Admins and Permissions" hidden>
+        <div class="admin-card">
+          <h2 class="admin-card-title">Add Admin or Super Admin</h2>
+          <p class="admin-card-sub">Added emails can sign in immediately using Google One Tap. Only Super Admins can change roles or assign main folders.</p>
+
+          <form id="addUserForm" class="admin-form-grid">
+            <div class="admin-field">
+              <label for="newUserEmail" class="admin-label">Google Email</label>
+              <input type="email" id="newUserEmail" class="admin-input" placeholder="student@gmail.com" required />
+            </div>
+            <div class="admin-field admin-field-role">
+              <label for="newUserRole" class="admin-label">Role</label>
+              <select id="newUserRole" class="admin-select">
+                <option value="admin">Admin (Assigned folders only)</option>
+                <option value="super_admin">Super Admin (Full control)</option>
+              </select>
+            </div>
+            <div class="admin-field admin-field-full" id="newUserPermsWrap">
+              <span class="admin-label">Allowed Main Folders (Admin can manage subfolders &amp; files inside)</span>
+              <div id="newUserPermsList" class="admin-perm-checks"></div>
+            </div>
+            <div class="admin-field-actions">
+              <button type="submit" id="addUserSubmitBtn" class="admin-btn admin-btn-primary">Add User</button>
+            </div>
+          </form>
+        </div>
+
+        <div class="admin-section">
+          <div class="admin-section-head">
+            <h2 class="admin-section-title">Authorized Accounts</h2>
+            <span id="usersCountLabel" class="admin-count-pill">0</span>
+          </div>
+          <div id="usersList" class="admin-users-list"></div>
+        </div>
+      </section>
+
+      <!-- TAB 3: Audit Log (Super Admin Only) -->
+      <section id="tabAudit" class="admin-panel" aria-label="Audit Log" hidden>
+        <div class="admin-card admin-toolbar-card">
+          <div class="admin-breadcrumbs-row">
+            <h2 class="admin-card-title">Recent Activity</h2>
+            <div class="admin-action-group">
+              <select id="auditActionFilter" class="admin-select admin-select-sm" aria-label="Filter audit action">
+                <option value="">All Actions</option>
+                <option value="login">Logins</option>
+                <option value="upload_file">File Uploads</option>
+                <option value="create_folder">Folder Created</option>
+                <option value="update_item">Renames / Edits</option>
+                <option value="move_item">Moves</option>
+                <option value="trash_item">Moved to Trash</option>
+                <option value="add_admin">Admin Added</option>
+                <option value="update_admin">Role / Status Changed</option>
+                <option value="grant_permissions">Permissions Updated</option>
+                <option value="remove_admin">Admin Removed</option>
+              </select>
+              <button type="button" id="auditRefreshBtn" class="admin-btn admin-btn-ghost admin-btn-sm">Refresh</button>
+            </div>
+          </div>
+        </div>
+        <div id="auditList" class="admin-audit-list"></div>
+      </section>
+    </div>
+  </div>
+
+  <!-- Modal: Create Folder / Rename & Description -->
+  <div id="folderModal" class="admin-modal-backdrop" hidden>
+    <div class="admin-modal" role="dialog" aria-modal="true" aria-labelledby="folderModalTitle">
+      <div class="admin-modal-head">
+        <h2 id="folderModalTitle" class="admin-modal-title">New Folder</h2>
+        <button type="button" class="admin-btn admin-btn-ghost admin-btn-sm" data-close-modal="folderModal">Close</button>
+      </div>
+      <form id="folderModalForm" class="admin-modal-form">
+        <div class="admin-field">
+          <label for="folderModalName" class="admin-label">Name</label>
+          <input type="text" id="folderModalName" class="admin-input" maxlength="100" required />
+        </div>
+        <div class="admin-field" id="folderModalDescWrap">
+          <label for="folderModalDesc" class="admin-label">Description / Paper Name (optional)</label>
+          <input type="text" id="folderModalDesc" class="admin-input" maxlength="160" placeholder="e.g., Data Structures & Algorithms" />
+        </div>
+        <div class="admin-modal-foot">
+          <button type="button" class="admin-btn admin-btn-outline" data-close-modal="folderModal">Cancel</button>
+          <button type="submit" id="folderModalSubmit" class="admin-btn admin-btn-primary">Save</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Modal: Edit Admin Folder Permissions -->
+  <div id="permsModal" class="admin-modal-backdrop" hidden>
+    <div class="admin-modal" role="dialog" aria-modal="true" aria-labelledby="permsModalTitle">
+      <div class="admin-modal-head">
+        <h2 id="permsModalTitle" class="admin-modal-title">Folder Permissions</h2>
+        <button type="button" class="admin-btn admin-btn-ghost admin-btn-sm" data-close-modal="permsModal">Close</button>
+      </div>
+      <p id="permsModalSub" class="admin-card-sub"></p>
+      <div id="permsModalChecks" class="admin-perm-checks admin-perm-checks-modal"></div>
+      <div class="admin-modal-foot">
+        <button type="button" class="admin-btn admin-btn-outline" data-close-modal="permsModal">Cancel</button>
+        <button type="button" id="permsModalSaveBtn" class="admin-btn admin-btn-primary">Save Permissions</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: Move Item -->
+  <div id="moveModal" class="admin-modal-backdrop" hidden>
+    <div class="admin-modal" role="dialog" aria-modal="true" aria-labelledby="moveModalTitle">
+      <div class="admin-modal-head">
+        <h2 id="moveModalTitle" class="admin-modal-title">Move Item</h2>
+        <button type="button" class="admin-btn admin-btn-ghost admin-btn-sm" data-close-modal="moveModal">Close</button>
+      </div>
+      <p id="moveModalSub" class="admin-card-sub"></p>
+      <div class="admin-move-nav">
+        <div id="moveBreadcrumbs" class="admin-breadcrumbs"></div>
+        <div id="moveFolderList" class="admin-move-list"></div>
+      </div>
+      <div class="admin-modal-foot">
+        <button type="button" class="admin-btn admin-btn-outline" data-close-modal="moveModal">Cancel</button>
+        <button type="button" id="moveConfirmBtn" class="admin-btn admin-btn-primary">Move Here</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: Confirm Move to Trash -->
+  <div id="trashModal" class="admin-modal-backdrop" hidden>
+    <div class="admin-modal admin-modal-sm" role="dialog" aria-modal="true" aria-labelledby="trashModalTitle">
+      <div class="admin-modal-head">
+        <h2 id="trashModalTitle" class="admin-modal-title">Move to Trash</h2>
+        <button type="button" class="admin-btn admin-btn-ghost admin-btn-sm" data-close-modal="trashModal">Close</button>
+      </div>
+      <p id="trashModalMessage" class="admin-card-sub"></p>
+      <div class="admin-modal-foot">
+        <button type="button" class="admin-btn admin-btn-outline" data-close-modal="trashModal">Cancel</button>
+        <button type="button" id="trashConfirmBtn" class="admin-btn admin-btn-danger">Move to Trash</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="admin.js" defer></script>
+</body>
+</html>

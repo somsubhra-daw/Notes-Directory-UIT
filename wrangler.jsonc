@@ -6,7 +6,7 @@
   "assets": {
     "directory": "./public",
     "binding": "ASSETS",
-    "run_worker_first": ["/", "/index.html", "/tutor.html", "/api/*", "/robots.txt", "/sitemap.xml", "/llms.txt"]
+    "run_worker_first": ["/", "/index.html", "/tutor.html", "/admin.html", "/admin", "/api/*", "/robots.txt", "/sitemap.xml", "/llms.txt"]
   },
   "triggers": {
     "crons": ["*/30 * * * *"]
@@ -17,4 +17,13 @@
       "id": "28c4e5fe9ad64bdbb112afdf91d52b69"
     }
   ]
+  // Bind your Cloudflare D1 database as "ADMIN_DB" either in the Cloudflare Dashboard
+  // (Worker -> Settings -> Bindings -> Add -> D1 Database) OR uncomment below with your real ID:
+  // ,"d1_databases": [
+  //   {
+  //     "binding": "ADMIN_DB",
+  //     "database_name": "uit-notes-admin",
+  //     "database_id": "YOUR_D1_DATABASE_ID"
+  //   }
+  // ]
 }

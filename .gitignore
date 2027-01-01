@@ -6,8 +6,9 @@
 *.local.*
 secrets.*
 
-# Keep private backend script out of GitHub (paste directly into script.google.com)
+# Keep private backend scripts out of GitHub (paste directly into script.google.com)
 Code.gs
+AdminCode.gs
 
 # OS / editor clutter
 .DS_Store

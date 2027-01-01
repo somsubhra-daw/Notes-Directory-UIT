@@ -5,7 +5,7 @@
  * that can be found in the LICENSE file.
  */
 
-const CACHE_NAME = "uit-bu-notes-v29";
+const CACHE_NAME = "uit-bu-notes-v30";
 const VENDOR_CACHE = "uit-bu-notes-vendor-v1";
 const STATIC_ASSETS = [
   "/",
@@ -113,8 +113,15 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
-  // Never cache API calls or other external origins here (UITOfflineCache manages /api/pdf?id=)
-  if (url.origin !== self.location.origin || url.pathname.startsWith("/api/")) {
+  // Never cache API calls, admin dashboard assets, or other external origins here
+  if (
+    url.origin !== self.location.origin ||
+    url.pathname.startsWith("/api/") ||
+    url.pathname === "/admin" ||
+    url.pathname === "/admin.html" ||
+    url.pathname === "/admin.css" ||
+    url.pathname === "/admin.js"
+  ) {
     return;
   }
 
