@@ -5,7 +5,7 @@
  * that can be found in the LICENSE file.
  */
 
-const CACHE_NAME = "uit-bu-notes-v30";
+const CACHE_NAME = "uit-bu-notes-v31";
 const VENDOR_CACHE = "uit-bu-notes-vendor-v1";
 const STATIC_ASSETS = [
   "/",
@@ -117,6 +117,8 @@ self.addEventListener("fetch", (event) => {
   if (
     url.origin !== self.location.origin ||
     url.pathname.startsWith("/api/") ||
+    url.pathname === "/vegetable" ||
+    url.pathname === "/vegetable/" ||
     url.pathname === "/admin" ||
     url.pathname === "/admin.html" ||
     url.pathname === "/admin.css" ||

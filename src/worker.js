@@ -268,9 +268,23 @@ async function handleWorkerRequest(request, env, ctx) {
       return handleRecentAlertsRequest(request, env, url);
     }
 
-    if (path === "/admin" || path === "/admin.html") {
-      // Serve public/admin.html directly on both /admin and /admin.html with HTTP 200
-      // (avoids Cloudflare Assets' auto redirect /admin.html -> /admin loop!).
+    if (path === "/admin" || path === "/admin.html" || path === "/vegetable.html") {
+      return new Response("Not found", {
+        status: 404,
+        headers: {
+          "Content-Type": "text/plain; charset=utf-8",
+          "Cache-Control": "no-store",
+          "X-Robots-Tag": "noindex, noarchive, nosnippet, noai, noimageai",
+        },
+      });
+    }
+
+    if (path === "/vegetable/") {
+      return Response.redirect(`${url.origin}/vegetable`, 302);
+    }
+
+    if (path === "/vegetable") {
+      // Serve public/admin.html strictly at /vegetable with HTTP 200
       let adminResp = await env.ASSETS.fetch(
         new Request(`${url.origin}/admin`, { method: request.method, headers: request.headers })
       );
@@ -343,8 +357,6 @@ Allow: /privacy.html
 Allow: /terms.html
 Disallow: /api/
 Disallow: /tutor.html
-Disallow: /admin
-Disallow: /admin.html
 
 # Block automated AI training & bulk scraper crawlers
 User-agent: GPTBot
