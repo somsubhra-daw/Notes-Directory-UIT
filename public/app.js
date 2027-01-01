@@ -1234,6 +1234,7 @@
   function computeDirectorySignature(payload) {
     try {
       return JSON.stringify({
+        departments: payload.departments || [],
         semesters: payload.semesters || [],
         recentlyUploaded: payload.recentlyUploaded || [],
         syllabus: payload.syllabus || [],
