@@ -2241,6 +2241,13 @@ async function handleDirectoryRequest(request, env, ctx, reqUrl) {
    POST /api/upload-init & /api/upload-finish — Direct 50 MB Resumable Upload
    ========================================================================== */
 
+const ALLOWED_UPLOAD_DEPTS = new Set(["CSE", "IT", "AEIE", "CE", "EE", "ECE"]);
+
+function normalizeUploadDept(rawDept) {
+  const dept = String(rawDept || "").trim().toUpperCase();
+  return ALLOWED_UPLOAD_DEPTS.has(dept) ? dept : "CSE";
+}
+
 function buildTaggedUploadFileName(safeName, rawDept, rawDate) {
   const name = String(safeName || "");
   const dotIdx = name.lastIndexOf(".");
@@ -2250,7 +2257,7 @@ function buildTaggedUploadFileName(safeName, rawDept, rawDate) {
   const ext = name.slice(dotIdx); // includes leading "."
 
   const dept = String(rawDept || "").trim().toUpperCase();
-  if ((dept === "CSE" || dept === "IT") && !new RegExp(`^${dept}(?:[_\\s-]|$)`, "i").test(base)) {
+  if (ALLOWED_UPLOAD_DEPTS.has(dept) && !new RegExp(`^${dept}(?:[_\\s-]|$)`, "i").test(base)) {
     base = `${dept}_${base}`;
   }
 
@@ -2322,8 +2329,9 @@ async function handleUploadInitRequest(request, env, ctx, reqUrl) {
     return jsonError("Only image and document files are allowed.", 400);
   }
 
-  // Silently apply department prefix (CSE / IT) and optional calendar date server-side (no Apps Script change needed!)
-  const backendFileName = buildTaggedUploadFileName(safeName, payload && payload.dept, payload && payload.fileDate);
+  // Silently apply department prefix (CSE/IT/AEIE/CE/EE/ECE) and optional calendar date server-side
+  const safeDept = normalizeUploadDept(payload && payload.dept);
+  const backendFileName = buildTaggedUploadFileName(safeName, safeDept, payload && payload.fileDate);
 
   const rawMime = typeof payload.mimeType === "string" ? payload.mimeType.trim().toLowerCase() : "";
   const safeMime = allowedMimes.includes(rawMime) ? rawMime : allowedMimes[0];
@@ -2347,6 +2355,7 @@ async function handleUploadInitRequest(request, env, ctx, reqUrl) {
       body: JSON.stringify({
         token: config.appsScriptSecret,
         action: "upload_init",
+        dept: safeDept,
         fileName: backendFileName,
         mimeType: safeMime,
         fileSize: Math.floor(fileSize),
@@ -2426,6 +2435,7 @@ async function handleUploadFinishRequest(request, env, ctx, reqUrl) {
   }
 
   const fileId = cleanText(payload && payload.fileId, 80);
+  const safeDept = normalizeUploadDept(payload && payload.dept);
   if (!FILE_ID_REGEX.test(fileId)) {
     return jsonError("Invalid or missing fileId.", 400);
   }
@@ -2459,6 +2469,7 @@ async function handleUploadFinishRequest(request, env, ctx, reqUrl) {
       body: JSON.stringify({
         token: config.appsScriptSecret,
         action: "upload_finish",
+        dept: safeDept,
         fileId,
       }),
       redirect: "follow",
@@ -2491,18 +2502,27 @@ async function handleUploadFinishRequest(request, env, ctx, reqUrl) {
   const dirCacheKey = new Request(`${reqUrl.origin}/api/directory?dept=CSE`, {
     method: "GET",
   });
+  const branchDirCacheKey = new Request(
+    `${reqUrl.origin}/api/directory?dept=${encodeURIComponent(safeDept)}`,
+    { method: "GET" }
+  );
   const kvDeletePromise =
     env.TUTOR_CACHE && typeof env.TUTOR_CACHE.delete === "function"
-      ? env.TUTOR_CACHE.delete("dir_v1_CSE").catch(() => {})
+      ? Promise.all([
+          env.TUTOR_CACHE.delete("dir_v1_CSE").catch(() => {}),
+          env.TUTOR_CACHE.delete(`dir_v1_${safeDept}`).catch(() => {}),
+        ])
       : Promise.resolve();
 
   if (ctx && typeof ctx.waitUntil === "function") {
     ctx.waitUntil(cache.put(rateKey, updatedRateResp));
     ctx.waitUntil(cache.delete(dirCacheKey));
+    ctx.waitUntil(cache.delete(branchDirCacheKey));
     ctx.waitUntil(kvDeletePromise);
   } else {
     await cache.put(rateKey, updatedRateResp);
     await cache.delete(dirCacheKey);
+    await cache.delete(branchDirCacheKey);
     await kvDeletePromise;
   }
 
@@ -2592,7 +2612,8 @@ async function handleUploadRequest(request, env, ctx, reqUrl) {
   const safeMime = allowedMimes.includes(rawMime) ? rawMime : allowedMimes[0];
   const dataBase64 = typeof payload.dataBase64 === "string" ? payload.dataBase64 : "";
   const safeTag = cleanText(payload && payload.tag, 60);
-  const backendFileName = buildTaggedUploadFileName(safeName, payload && payload.dept, payload && payload.fileDate);
+  const safeDept = normalizeUploadDept(payload && payload.dept);
+  const backendFileName = buildTaggedUploadFileName(safeName, safeDept, payload && payload.fileDate);
 
   if (!dataBase64) {
     return jsonError("Empty file data.", 400);
@@ -2627,6 +2648,7 @@ async function handleUploadRequest(request, env, ctx, reqUrl) {
       body: JSON.stringify({
         token: config.appsScriptSecret,
         action: "upload",
+        dept: safeDept,
         fileName: backendFileName,
         mimeType: safeMime,
         dataBase64,
@@ -2676,18 +2698,27 @@ async function handleUploadRequest(request, env, ctx, reqUrl) {
   const dirCacheKey = new Request(`${reqUrl.origin}/api/directory?dept=CSE`, {
     method: "GET",
   });
+  const branchDirCacheKey = new Request(
+    `${reqUrl.origin}/api/directory?dept=${encodeURIComponent(safeDept)}`,
+    { method: "GET" }
+  );
   const kvDeletePromise =
     env.TUTOR_CACHE && typeof env.TUTOR_CACHE.delete === "function"
-      ? env.TUTOR_CACHE.delete("dir_v1_CSE").catch(() => {})
+      ? Promise.all([
+          env.TUTOR_CACHE.delete("dir_v1_CSE").catch(() => {}),
+          env.TUTOR_CACHE.delete(`dir_v1_${safeDept}`).catch(() => {}),
+        ])
       : Promise.resolve();
 
   if (ctx && typeof ctx.waitUntil === "function") {
     ctx.waitUntil(cache.put(rateKey, updatedRateResp));
     ctx.waitUntil(cache.delete(dirCacheKey));
+    ctx.waitUntil(cache.delete(branchDirCacheKey));
     ctx.waitUntil(kvDeletePromise);
   } else {
     await cache.put(rateKey, updatedRateResp);
     await cache.delete(dirCacheKey);
+    await cache.delete(branchDirCacheKey);
     await kvDeletePromise;
   }
 
@@ -3949,6 +3980,14 @@ async function countActiveSuperAdmins(env) {
   return Number(row && row.cnt) || 0;
 }
 
+function isUnorganisedBreadcrumbPath(breadcrumbs) {
+  if (!Array.isArray(breadcrumbs)) return false;
+  return breadcrumbs.some((b) => {
+    const u = String((b && b.name) || "").trim().toUpperCase();
+    return u.indexOf("RECENTLY UPLOADED") === 0 || u.indexOf("UNORGANISED") >= 0 || u.indexOf("UNORGANIZED") >= 0;
+  });
+}
+
 async function handleAdminApiRequest(request, env, ctx, reqUrl) {
   const path = reqUrl.pathname;
   const method = request.method;
@@ -4377,10 +4416,26 @@ async function handleAdminApiRequest(request, env, ctx, reqUrl) {
 
     const allFolders = Array.isArray(res.data.folders) ? res.data.folders : [];
     const allowedSet = getPermittedFolderIdSet(user);
-    const visibleFolders =
-      user.role === "super_admin"
-        ? allFolders
-        : allFolders.filter((f) => allowedSet.has(f.id));
+    let visibleFolders;
+    if (user.role === "super_admin") {
+      visibleFolders = allFolders;
+    } else {
+      visibleFolders = allFolders.filter((f) => allowedSet.has(f.id));
+      const topIds = new Set(allFolders.map((f) => f.id));
+      // Surface granted nested mini-folders (e.g. "Recently Uploaded / IT") directly on the admin's home view!
+      for (const perm of user.permissions || []) {
+        if (!perm || !perm.folderId || topIds.has(perm.folderId)) continue;
+        visibleFolders.push({
+          id: perm.folderId,
+          name: perm.folderName || "Assigned Folder",
+          description: "Assigned mini-folder",
+          isTopLevel: false,
+          isSpecial: true,
+          isMiniFolder: true,
+          owned: false,
+        });
+      }
+    }
 
     return jsonOk({
       ok: true,
@@ -4431,13 +4486,15 @@ async function handleAdminApiRequest(request, env, ctx, reqUrl) {
       foldersWithOwner = rawFolders.map((f) => ({ ...f, owned: true }));
       filesWithOwner = rawFiles.map((f) => ({ ...f, owned: true }));
     } else {
+      const inUnorg = isUnorganisedBreadcrumbPath(breadcrumbs);
       const ownedSet = await getOwnedIdSetForEmail(
         env,
         user.email,
         [...rawFolders.map((f) => f.id), ...rawFiles.map((f) => f.id)]
       );
       foldersWithOwner = rawFolders.map((f) => ({ ...f, owned: ownedSet.has(f.id) }));
-      filesWithOwner = rawFiles.map((f) => ({ ...f, owned: ownedSet.has(f.id) }));
+      // Branch admins granted a Recently Uploaded mini-folder can organize/move/remove student uploads inside it!
+      filesWithOwner = rawFiles.map((f) => ({ ...f, owned: inUnorg || ownedSet.has(f.id) }));
     }
 
     return jsonOk({
@@ -4518,14 +4575,19 @@ async function handleAdminApiRequest(request, env, ctx, reqUrl) {
     });
     if (inspect.error) return jsonError(inspect.error, inspect.status);
 
-    // Admins cannot edit existing folders or files — only items they created/uploaded!
+    // Admins cannot edit existing organized folders or files — only items they created/uploaded
+    // (or incoming student files inside their granted Recently Uploaded mini-folder).
     if (user.role !== "super_admin") {
       if (!hasFolderPermission(user, itemId, inspect.data.ancestorIds, { requireStrictAncestor: true })) {
         return jsonError("You can only modify items inside your assigned folder.", 403);
       }
-      const owned = await isItemOwnedBy(env, itemId, user.email);
-      if (!owned) {
-        return jsonError("You cannot edit existing folders or files created by someone else.", 403);
+      const inUnorgFile =
+        itemType === "file" && isUnorganisedBreadcrumbPath(inspect.data.breadcrumbs);
+      if (!inUnorgFile) {
+        const owned = await isItemOwnedBy(env, itemId, user.email);
+        if (!owned) {
+          return jsonError("You cannot edit existing folders or files created by someone else.", 403);
+        }
       }
     }
 
@@ -4570,9 +4632,13 @@ async function handleAdminApiRequest(request, env, ctx, reqUrl) {
       if (!hasFolderPermission(user, itemId, srcInspect.data.ancestorIds, { requireStrictAncestor: true })) {
         return jsonError("You cannot move this item.", 403);
       }
-      const owned = await isItemOwnedBy(env, itemId, user.email);
-      if (!owned) {
-        return jsonError("You cannot move existing folders or files created by someone else.", 403);
+      const inUnorgFile =
+        srcInspect.data.itemType === "file" && isUnorganisedBreadcrumbPath(srcInspect.data.breadcrumbs);
+      if (!inUnorgFile) {
+        const owned = await isItemOwnedBy(env, itemId, user.email);
+        if (!owned) {
+          return jsonError("You cannot move existing folders or files created by someone else.", 403);
+        }
       }
     }
     if (!hasFolderPermission(user, targetFolderId, dstInspect.data.ancestorIds, { requireStrictAncestor: false })) {
@@ -4612,12 +4678,16 @@ async function handleAdminApiRequest(request, env, ctx, reqUrl) {
       if (!hasFolderPermission(user, itemId, inspect.data.ancestorIds, { requireStrictAncestor: true })) {
         return jsonError("You can only remove items inside your assigned folder.", 403);
       }
-      const owned = await isItemOwnedBy(env, itemId, user.email);
-      if (!owned) {
-        return jsonError(
-          `You can only remove ${actualType}s created or added by you.`,
-          403
-        );
+      const inUnorgFile =
+        actualType === "file" && isUnorganisedBreadcrumbPath(inspect.data.breadcrumbs);
+      if (!inUnorgFile) {
+        const owned = await isItemOwnedBy(env, itemId, user.email);
+        if (!owned) {
+          return jsonError(
+            `You can only remove ${actualType}s created or added by you.`,
+            403
+          );
+        }
       }
     }
 

@@ -310,6 +310,35 @@
     </div>
   </div>
 
+  <!-- Floating Multi-Selection Action Bar -->
+  <div id="selectionActionBar" class="admin-selection-bar" role="region" aria-label="Selected files actions" hidden>
+    <span id="selectionCountText" class="admin-selection-count">0 selected</span>
+    <div class="admin-selection-btns">
+      <button type="button" id="selSelectAllBtn" class="admin-btn admin-btn-ghost admin-btn-sm">All</button>
+      <button type="button" id="selMoveBtn" class="admin-btn admin-btn-primary admin-btn-sm">Move</button>
+      <button type="button" id="selRenameBtn" class="admin-btn admin-btn-outline admin-btn-sm">Rename</button>
+      <button type="button" id="selDeleteBtn" class="admin-btn admin-btn-danger admin-btn-sm">Delete</button>
+      <button type="button" id="selCancelBtn" class="admin-btn admin-btn-ghost admin-btn-sm">Cancel</button>
+    </div>
+  </div>
+
+  <!-- Modal: Click-and-Hold File Actions Popup -->
+  <div id="fileActionsModal" class="admin-modal-backdrop" hidden>
+    <div class="admin-modal admin-modal-sm" role="dialog" aria-modal="true" aria-labelledby="fileActionsTitle">
+      <div class="admin-modal-head">
+        <h2 id="fileActionsTitle" class="admin-modal-title">File Actions</h2>
+        <button type="button" class="admin-btn admin-btn-ghost admin-btn-sm" data-close-modal="fileActionsModal">Close</button>
+      </div>
+      <p id="fileActionsSub" class="admin-card-sub"></p>
+      <div class="admin-action-sheet-list">
+        <button type="button" id="sheetMoveBtn" class="admin-sheet-btn">Move</button>
+        <button type="button" id="sheetRenameBtn" class="admin-sheet-btn">Rename</button>
+        <button type="button" id="sheetDeleteBtn" class="admin-sheet-btn is-danger">Delete</button>
+        <button type="button" id="sheetMultiSelectBtn" class="admin-sheet-btn is-subtle">Select more files</button>
+      </div>
+    </div>
+  </div>
+
   <!-- Modal: Confirm Move to Trash -->
   <div id="trashModal" class="admin-modal-backdrop" hidden>
     <div class="admin-modal admin-modal-sm" role="dialog" aria-modal="true" aria-labelledby="trashModalTitle">

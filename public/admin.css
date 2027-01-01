@@ -890,6 +890,110 @@
   border: 1px solid rgba(245, 242, 237, 0.13);
   background-color: var(--glass-bg);
   flex-wrap: wrap;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+  touch-action: pan-y;
+  transition: border-color 0.14s ease, background-color 0.14s ease, transform 0.08s ease;
+}
+
+.admin-file-row.is-selected {
+  border-color: #8B0D1A;
+  background-color: rgba(139, 13, 26, 0.18);
+}
+
+.admin-file-check {
+  width: 20px;
+  height: 20px;
+  border-radius: 6px;
+  border: 1.5px solid rgba(245, 242, 237, 0.35);
+  background-color: transparent;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  color: #F5F2ED;
+  font-size: 0.78rem;
+  font-weight: 700;
+}
+
+.admin-file-row.is-selected .admin-file-check {
+  background-color: #8B0D1A;
+  border-color: #8B0D1A;
+}
+
+.admin-selection-bar {
+  position: fixed;
+  left: 50%;
+  bottom: calc(16px + env(safe-area-inset-bottom));
+  transform: translateX(-50%);
+  z-index: 75;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 14px;
+  border-radius: 999px;
+  border: 1px solid var(--accent-crimson-border);
+  background-color: #121212;
+  box-shadow: 0 18px 46px rgba(0, 0, 0, 0.85);
+  max-width: calc(100vw - 24px);
+  flex-wrap: wrap;
+  justify-content: center;
+}
+
+.admin-selection-count {
+  font-family: var(--font-heading);
+  font-size: 0.76rem;
+  color: #F5F2ED;
+  white-space: nowrap;
+  padding: 0 4px;
+}
+
+.admin-selection-btns {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  justify-content: center;
+}
+
+.admin-action-sheet-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.admin-sheet-btn {
+  width: 100%;
+  min-height: 44px;
+  padding: 0 16px;
+  border-radius: 12px;
+  border: 1px solid rgba(245, 242, 237, 0.16);
+  background-color: #191919;
+  color: #F5F2ED;
+  font-family: var(--font-sans);
+  font-size: 1rem;
+  font-weight: 700;
+  text-align: left;
+  cursor: pointer;
+  touch-action: manipulation;
+  transition: background-color 0.12s ease, border-color 0.12s ease;
+}
+
+.admin-sheet-btn:hover {
+  border-color: var(--accent-crimson-border);
+  background-color: rgba(139, 13, 26, 0.18);
+}
+
+.admin-sheet-btn.is-danger {
+  border-color: rgba(179, 22, 38, 0.45);
+  color: #F5F2ED;
+  background-color: rgba(139, 13, 26, 0.25);
+}
+
+.admin-sheet-btn.is-subtle {
+  color: rgba(245, 242, 237, 0.78);
+  background-color: transparent;
 }
 
 .admin-file-main {
@@ -957,6 +1061,22 @@
 
 .admin-perm-checks-modal {
   margin-bottom: 16px;
+}
+
+.admin-perm-group-title {
+  flex-basis: 100%;
+  width: 100%;
+  margin: 8px 0 2px;
+  font-family: var(--font-heading);
+  font-size: 0.7rem;
+  font-weight: 400;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: rgba(245, 242, 237, 0.62);
+}
+
+.admin-perm-group-title:first-child {
+  margin-top: 0;
 }
 
 .admin-perm-chip {

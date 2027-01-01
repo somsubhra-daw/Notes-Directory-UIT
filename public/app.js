@@ -1503,8 +1503,15 @@
     dropZone.focus();
   }
 
+  const ALLOWED_UPLOAD_DEPTS = new Set(["CSE", "IT", "AEIE", "CE", "EE", "ECE"]);
+
+  function normalizeUploadDept(rawDept) {
+    const clean = String(rawDept || "").trim().toUpperCase();
+    return ALLOWED_UPLOAD_DEPTS.has(clean) ? clean : "CSE";
+  }
+
   function proceedWithUploadDept(dept) {
-    const cleanDept = dept === "IT" ? "IT" : "CSE";
+    const cleanDept = normalizeUploadDept(dept);
     selectedUploadDept = cleanDept;
     if (uploadDeptBadge) uploadDeptBadge.textContent = cleanDept;
     if (uploadDeptModal) uploadDeptModal.hidden = true;
@@ -2076,7 +2083,7 @@
           method: "POST",
           headers: { "Content-Type": "application/json" },
           credentials: "omit",
-          body: JSON.stringify({ fileId: driveMeta.id }),
+          body: JSON.stringify({ fileId: driveMeta.id, dept }),
         });
         const finishData = await finishResp.json().catch(() => null);
         if (!finishResp.ok || !finishData || finishData.error || !finishData.ok) {
@@ -2174,7 +2181,7 @@
     submitUploadBtn.disabled = true;
 
     const tag = uploadTagInput.value.trim();
-    const dept = selectedUploadDept === "IT" ? "IT" : "CSE";
+    const dept = normalizeUploadDept(selectedUploadDept);
     const fileDate = uploadDateInput ? uploadDateInput.value.trim() : "";
     let uploadedCount = 0;
     let failedCount = 0;
