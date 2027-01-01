@@ -10,7 +10,7 @@
   const sampleData = Array.isArray(window.DIRECTORY_DATA) ? window.DIRECTORY_DATA : [];
   const apiEndpoint = String(config.API_ENDPOINT || "/api/directory").trim();
   const uploadEndpoint = String(config.UPLOAD_ENDPOINT || "/api/upload").trim();
-  const department = String(config.DEPARTMENT || "CSE").trim();
+  let department = String(config.DEPARTMENT || "CSE").trim();
   const isFileProtocol = window.location.protocol === "file:";
   const TEACHABLE_IMAGE_FORMATS = new Set([
     "JPG", "JPEG", "PNG", "WEBP", "GIF", "BMP", "IMG", "AVIF", "HEIC", "HEIF", "TIFF", "TIF",
@@ -59,6 +59,8 @@
   const exploreBtns = Array.from(document.querySelectorAll("[data-explore]"));
   const semestersNavSection = document.getElementById("semestersNavSection");
   const semesterGrid = document.getElementById("semesterGrid");
+  const deptCardsSection = document.getElementById("deptCardsSection");
+  const deptCardsGrid = document.getElementById("deptCardsGrid");
   const showAllSemBtn = document.getElementById("showAllSemBtn");
   const quickNav = document.getElementById("quickNav");
   const resultsStatus = document.getElementById("resultsStatus");
@@ -142,6 +144,9 @@
     "Stop begging the group chat for PDFs before exams 😅\nAll University Institute of Technology · Burdwan University CSE Notes & PYQs in one clean, searchable place — made with ❤️ by Roll No 56!";
 
   const state = {
+    departments: [], // Only non-empty departments returned by backend
+    expandedDept: "", // Single-open expanding department card
+    deptSwitching: false,
     semesters: [],
     recentlyUploaded: [],
     syllabus: [],
@@ -158,7 +163,9 @@
     isLiveMode: !isFileProtocol,
   };
 
-  const DIR_CACHE_STORAGE_KEY = `uit_notes_dir_cache_v1_${department.toUpperCase()}`;
+  function getDirCacheKey(deptName) {
+    return `uit_notes_dir_cache_v1_${String(deptName || department).trim().toUpperCase()}`;
+  }
   const TAB_REVALIDATE_MS = 5 * 60 * 1000;
   let lastDirFetchAt = 0;
   let lastDirSignature = "";
@@ -450,9 +457,147 @@
     return match ? match[1] : String(fallbackIndex + 1);
   }
 
+  function syncSearchPlaceholder() {
+    if (!searchInput) return;
+    const deptLabel = String(department || "CSE").trim().toUpperCase();
+    searchInput.placeholder =
+      state.departments.length > 0
+        ? `Search ${deptLabel} subjects, notes, PYQs...`
+        : "Search subjects, notes, PYQs...";
+  }
+
+  function renderDepartmentCards() {
+    if (!deptCardsSection || !deptCardsGrid) return;
+    const depts = state.departments.filter(Boolean);
+    if (depts.length === 0) {
+      deptCardsSection.hidden = true;
+      deptCardsGrid.innerHTML = "";
+      syncSearchPlaceholder();
+      return;
+    }
+
+    deptCardsSection.hidden = false;
+    syncSearchPlaceholder();
+
+    deptCardsGrid.innerHTML = depts
+      .map((deptName) => {
+        const isActive = deptName.toUpperCase() === department.toUpperCase();
+        const isExpanded =
+          state.expandedDept &&
+          state.expandedDept.toUpperCase() === deptName.toUpperCase();
+
+        let bodyHtml = "";
+        if (isExpanded) {
+          if (state.deptSwitching && isActive) {
+            bodyHtml = `<div class="dept-card-body"><p class="dept-sem-status">Loading ${escapeHtml(deptName)} semesters…</p></div>`;
+          } else if (isActive && state.semesters.length > 0) {
+            const semBtns = state.semesters
+              .map((sem, idx) => {
+                const num = extractSemesterNumber(sem.title, idx);
+                const semActive = state.selectedSemesterId === sem.id;
+                const countLabel = `${sem.papers.length} ${sem.papers.length === 1 ? "paper" : "papers"}`;
+                return `
+                  <button type="button" class="dept-sem-btn${semActive ? " is-active" : ""}" data-dept-sem="${escapeHtml(sem.id)}" aria-pressed="${semActive}">
+                    <span class="dept-sem-title">Sem ${escapeHtml(num)}</span>
+                    <span class="dept-sem-meta">${escapeHtml(countLabel)}</span>
+                  </button>
+                `;
+              })
+              .join("");
+
+            const allActive = !state.selectedSemesterId;
+            bodyHtml = `
+              <div class="dept-card-body">
+                <div class="dept-sem-grid">
+                  <button type="button" class="dept-sem-btn${allActive ? " is-active" : ""}" data-dept-sem="" aria-pressed="${allActive}">
+                    <span class="dept-sem-title">All Sem</span>
+                    <span class="dept-sem-meta">${escapeHtml(String(state.semesters.length))} total</span>
+                  </button>
+                  ${semBtns}
+                </div>
+              </div>
+            `;
+          } else {
+            bodyHtml = `<div class="dept-card-body"><p class="dept-sem-status">No semesters with files in ${escapeHtml(deptName)} yet.</p></div>`;
+          }
+        }
+
+        const stateLabel = isExpanded
+          ? "Tap to collapse"
+          : isActive
+            ? `${state.semesters.length} ${state.semesters.length === 1 ? "semester" : "semesters"} · Selected`
+            : "Tap to browse";
+
+        return `
+          <div class="dept-card${isActive ? " is-active" : ""}${isExpanded ? " is-expanded" : ""}" data-dept-card="${escapeHtml(deptName)}">
+            <button type="button" class="dept-card-trigger" data-dept-toggle="${escapeHtml(deptName)}" aria-expanded="${isExpanded}">
+              <span class="dept-card-code">${escapeHtml(deptName)}</span>
+              <span class="dept-card-hint">${escapeHtml(stateLabel)}</span>
+            </button>
+            ${bodyHtml}
+          </div>
+        `;
+      })
+      .join("");
+  }
+
+  async function switchDepartment(targetDept) {
+    const cleanTarget = String(targetDept || "").trim();
+    if (!cleanTarget) return;
+
+    const alreadyActive = cleanTarget.toUpperCase() === department.toUpperCase();
+    const alreadyExpanded =
+      state.expandedDept && state.expandedDept.toUpperCase() === cleanTarget.toUpperCase();
+
+    // Clicking the currently expanded active department card simply collapses it (keeps dept selected!)
+    if (alreadyActive && alreadyExpanded) {
+      state.expandedDept = "";
+      renderDepartmentCards();
+      return;
+    }
+
+    // Expand this card immediately (single-open accordion)
+    state.expandedDept = cleanTarget;
+
+    if (alreadyActive) {
+      renderDepartmentCards();
+      return;
+    }
+
+    department = cleanTarget;
+    state.selectedSemesterId = "";
+    state.expandedKey = "";
+    state.deptSwitching = true;
+    state.error = "";
+    lastDirSignature = "";
+    renderDepartmentCards();
+
+    await loadDirectory({ forceRefresh: false, silent: false });
+    state.deptSwitching = false;
+
+    // Double-check client-side: if a switched department turned out empty, remove it cleanly!
+    if (!state.error && state.semesters.length === 0) {
+      const removedName = department;
+      state.departments = state.departments.filter(
+        (d) => d.toUpperCase() !== removedName.toUpperCase()
+      );
+      showToast(`No files uploaded in ${removedName} yet.`);
+      const fallback = state.departments[0] || "CSE";
+      if (fallback.toUpperCase() !== removedName.toUpperCase()) {
+        state.expandedDept = "";
+        department = fallback;
+        await loadDirectory({ forceRefresh: false, silent: false });
+      }
+    }
+
+    renderDepartmentCards();
+    if (state.query.trim()) renderSearchDropdown();
+  }
+
   function renderSemesterGrid() {
     if (!semestersNavSection || !semesterGrid) return;
-    if (state.loading || state.error || state.semesters.length === 0) {
+    // Hide the redundant standalone Semesters grid when expanding Department cards are active
+    if (state.departments.length > 0 || state.loading || state.error || state.semesters.length === 0) {
       semestersNavSection.hidden = true;
       semesterGrid.innerHTML = "";
       return;
@@ -808,6 +953,7 @@
     refreshBtn.hidden = !state.isLiveMode;
     refreshBtn.classList.toggle("is-spinning", state.loading);
     renderStorageFooter();
+    renderDepartmentCards();
     renderSemesterGrid();
     renderQuickNav(state.semesters);
     renderHallOfFame();
@@ -1099,9 +1245,9 @@
     }
   }
 
-  function readLocalDirectoryCache() {
+  function readLocalDirectoryCache(deptName = department) {
     try {
-      const raw = localStorage.getItem(DIR_CACHE_STORAGE_KEY);
+      const raw = localStorage.getItem(getDirCacheKey(deptName));
       if (!raw) return null;
       const parsed = JSON.parse(raw);
       if (!parsed || typeof parsed !== "object" || !parsed.payload) return null;
@@ -1111,10 +1257,10 @@
     }
   }
 
-  function writeLocalDirectoryCache(payload, sig) {
+  function writeLocalDirectoryCache(payload, sig, deptName = department) {
     try {
       localStorage.setItem(
-        DIR_CACHE_STORAGE_KEY,
+        getDirCacheKey(deptName),
         JSON.stringify({
           payload,
           cachedAt: Date.now(),
@@ -1127,7 +1273,32 @@
   }
 
   function applyDirectoryPayload(payload) {
-    state.semesters = normalizeSemesters(payload.semesters || []);
+    const incomingSemesters = normalizeSemesters(payload.semesters || []);
+    const incomingDepts = Array.isArray(payload.departments)
+      ? Array.from(
+          new Set(
+            payload.departments
+              .map((d) => String(d || "").trim())
+              .filter(Boolean)
+          )
+        )
+      : [];
+
+    // Keep strictly non-empty departments (client-side safety net if old Code.gs returns empty ones)
+    if (incomingDepts.length > 0) {
+      state.departments = incomingDepts.filter((d) => {
+        if (d.toUpperCase() === department.toUpperCase()) {
+          return incomingSemesters.length > 0;
+        }
+        return true;
+      });
+    } else if (incomingSemesters.length > 0) {
+      state.departments = [department];
+    } else {
+      state.departments = [];
+    }
+
+    state.semesters = incomingSemesters;
     state.recentlyUploaded = Array.isArray(payload.recentlyUploaded) ? payload.recentlyUploaded : [];
     state.syllabus = Array.isArray(payload.syllabus) ? payload.syllabus : [];
     state.contributors = Array.isArray(payload.contributors) ? payload.contributors : [];
@@ -1141,6 +1312,7 @@
   function persistCurrentStateToCache() {
     const snapshot = {
       department,
+      departments: state.departments,
       updatedAt: state.updatedAt || new Date().toISOString(),
       storageBytes: state.storageBytes,
       semesters: state.semesters,
@@ -1149,7 +1321,7 @@
       contributors: state.contributors,
     };
     lastDirSignature = computeDirectorySignature(snapshot);
-    writeLocalDirectoryCache(snapshot, lastDirSignature);
+    writeLocalDirectoryCache(snapshot, lastDirSignature, department);
   }
 
   async function loadDirectory({ forceRefresh = false, silent = false } = {}) {
@@ -2933,15 +3105,24 @@
       });
     };
 
-    (state.recentlyUploaded || []).forEach((it) => addItem(it, "Recently Uploaded"));
-    (state.syllabus || []).forEach((it) => addItem(it, "Syllabus"));
+    // Strictly scope search to the currently selected department!
+    const deptPrefix = `${String(department || "").trim().toUpperCase()}_`;
     (state.semesters || []).forEach((sem) => {
       (sem.papers || []).forEach((paper) => {
         const prefix = paper.code || sem.title || "";
-        (paper.notes || []).forEach((it) => addItem(it, `${prefix} · Notes`));
-        (paper.pyqs || []).forEach((it) => addItem(it, `${prefix} · PYQs`));
+        (paper.notes || []).forEach((it) => addItem(it, `${department} · ${prefix} · Notes`));
+        (paper.pyqs || []).forEach((it) => addItem(it, `${department} · ${prefix} · PYQs`));
       });
     });
+    (state.recentlyUploaded || []).forEach((it) => {
+      const titleUpper = String((it && it.title) || "").trim().toUpperCase();
+      if (titleUpper.startsWith(deptPrefix) || state.departments.length <= 1) {
+        addItem(it, `${department} · Recently Uploaded`);
+      }
+    });
+    if (state.departments.length <= 1) {
+      (state.syllabus || []).forEach((it) => addItem(it, "Syllabus"));
+    }
 
     return items;
   }
@@ -3435,6 +3616,31 @@
       searchInput.value = "";
       setTypeFilter("all");
       window.scrollTo({ top: 0, behavior: "smooth" });
+    });
+  }
+
+  if (deptCardsGrid) {
+    deptCardsGrid.addEventListener("click", (event) => {
+      const semBtn = event.target.closest("[data-dept-sem]");
+      if (semBtn) {
+        const semId = semBtn.dataset.deptSem || "";
+        state.selectedSemesterId = semId;
+        state.expandedKey = "";
+        state.query = "";
+        if (searchInput) searchInput.value = "";
+        closeSearchDropdown();
+        render();
+        const target = directoryRoot || document.querySelector(".toolbar");
+        if (target) {
+          target.scrollIntoView({ behavior: "smooth", block: "start" });
+        }
+        return;
+      }
+
+      const toggleBtn = event.target.closest("[data-dept-toggle]");
+      if (toggleBtn) {
+        switchDepartment(toggleBtn.dataset.deptToggle);
+      }
     });
   }
 
