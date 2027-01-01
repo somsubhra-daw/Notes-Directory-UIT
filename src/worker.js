@@ -268,8 +268,33 @@ async function handleWorkerRequest(request, env, ctx) {
       return handleRecentAlertsRequest(request, env, url);
     }
 
-    if (path === "/admin") {
-      return Response.redirect(`${url.origin}/admin.html`, 302);
+    if (path === "/admin" || path === "/admin.html") {
+      // Serve public/admin.html directly on both /admin and /admin.html with HTTP 200
+      // (avoids Cloudflare Assets' auto redirect /admin.html -> /admin loop!).
+      let adminResp = await env.ASSETS.fetch(
+        new Request(`${url.origin}/admin`, { method: request.method, headers: request.headers })
+      );
+      if (adminResp.status >= 300 && adminResp.status < 400) {
+        const loc = adminResp.headers.get("Location");
+        if (loc) {
+          adminResp = await env.ASSETS.fetch(
+            new Request(new URL(loc, url.origin).toString(), { method: request.method, headers: request.headers })
+          );
+        }
+      }
+      const adminHeaders = new Headers(adminResp.headers);
+      adminHeaders.set("X-Robots-Tag", "noindex, noarchive, nosnippet, noai, noimageai");
+      adminHeaders.set("Cache-Control", "no-store");
+      adminHeaders.set("Cross-Origin-Opener-Policy", "same-origin-allow-popups");
+      adminHeaders.set(
+        "Content-Security-Policy",
+        "default-src 'self'; script-src 'self' https://accounts.google.com; style-src 'self' https://accounts.google.com; font-src 'self'; img-src 'self' data: blob: https://lh3.googleusercontent.com; connect-src 'self' https://accounts.google.com https://www.googleapis.com; frame-src https://accounts.google.com; manifest-src 'self'; worker-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'; upgrade-insecure-requests"
+      );
+      return new Response(adminResp.body, {
+        status: adminResp.status,
+        statusText: adminResp.statusText,
+        headers: adminHeaders,
+      });
     }
 
     if (path.startsWith("/api/admin/")) {
@@ -284,14 +309,6 @@ async function handleWorkerRequest(request, env, ctx) {
     const headers = new Headers(assetResp.headers);
     if (path === "/tutor.html") {
       headers.set("X-Robots-Tag", "noindex, noarchive, nosnippet, noai, noimageai");
-    } else if (path === "/admin.html") {
-      headers.set("X-Robots-Tag", "noindex, noarchive, nosnippet, noai, noimageai");
-      headers.set("Cache-Control", "no-store");
-      headers.set("Cross-Origin-Opener-Policy", "same-origin-allow-popups");
-      headers.set(
-        "Content-Security-Policy",
-        "default-src 'self'; script-src 'self' https://accounts.google.com; style-src 'self' https://accounts.google.com; font-src 'self'; img-src 'self' data: blob: https://lh3.googleusercontent.com; connect-src 'self' https://accounts.google.com https://www.googleapis.com; frame-src https://accounts.google.com; manifest-src 'self'; worker-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'; upgrade-insecure-requests"
-      );
     } else if (!headers.has("X-Robots-Tag")) {
       headers.set("X-Robots-Tag", "noai, noimageai");
     }
