@@ -19,15 +19,17 @@
   const ADMIN_INSTALL_DISMISSED_SESSION_KEY = "uit_admin_install_dismissed";
   const INITIAL_FOLDER_PARAM = (() => {
     try {
-      return new URL(window.location.href).searchParams.get("folder") || null;
+      const raw = new URL(window.location.href).searchParams.get("folder") || "";
+      return /^[A-Za-z0-9_-]{10,80}$/.test(raw) ? raw : null;
     } catch {
       return null;
     }
   })();
+  const DEFAULT_IDLE_TIMEOUT_MS = 15 * 60 * 1000; // 15 minutes inactivity timeout
+  const ALERT_POLL_INTERVAL_MS = 15 * 1000; // 15s real-time polling while tab visible
 
   let deferredInstallPrompt = null;
   let installPromptWaiters = [];
-  let adminUrlMasked = false;
   let pendingUploadSeq = 0;
 
   function resolveInstallPromptWaiters(evt) {
@@ -89,7 +91,112 @@
     selectedFileIds: new Set(),
     selectMode: false,
     pendingUploads: [], // [{ id, file, baseName, ext, noteDate }]
+    csrfToken: "",
+    idleTimeoutMs: DEFAULT_IDLE_TIMEOUT_MS,
+    unmaskEmails: false,
+    alerts: [],
+    unreadAlerts: 0,
+    lastAlertId: 0,
   };
+
+  let lastActivityAt = Date.now();
+  let lastActivityThrottle = 0;
+  let idleCheckTimer = null;
+  let alertPollTimer = null;
+  let skipAutoSelectNext = false;
+  let alertsInitialized = false;
+
+  function maskEmail(email) {
+    const s = String(email || "").trim();
+    const at = s.indexOf("@");
+    if (at <= 0) return s ? "***" : "";
+    const local = s.slice(0, at);
+    const domain = s.slice(at + 1);
+    return `${local.slice(0, Math.min(2, local.length))}***@${domain}`;
+  }
+
+  function displayEmail(email) {
+    return state.unmaskEmails ? String(email || "") : maskEmail(email);
+  }
+
+  function safeHttpsUrl(url) {
+    const s = String(url || "").trim();
+    try {
+      const u = new URL(s);
+      return u.protocol === "https:" ? u.toString() : "";
+    } catch {
+      return "";
+    }
+  }
+
+  function recordUserActivity() {
+    const now = Date.now();
+    if (now - lastActivityThrottle < 2000) return;
+    lastActivityThrottle = now;
+    lastActivityAt = now;
+  }
+
+  function stopSecurityTimers() {
+    if (idleCheckTimer) {
+      clearInterval(idleCheckTimer);
+      idleCheckTimer = null;
+    }
+    if (alertPollTimer) {
+      clearInterval(alertPollTimer);
+      alertPollTimer = null;
+    }
+  }
+
+  function setIdleHint(msg) {
+    const box = el("adminIdleHint");
+    if (!box) return;
+    box.textContent = msg || "";
+    box.hidden = !msg;
+  }
+
+  function triggerIdleReverify(message) {
+    stopSecurityTimers();
+    state.user = null;
+    state.csrfToken = "";
+    skipAutoSelectNext = false;
+    setIdleHint(message || "Session paused after 15 minutes of inactivity — verifying your Google account…");
+    showLoginError("");
+    renderAuthGate({ autoVerify: true });
+  }
+
+  function startSecurityTimers() {
+    stopSecurityTimers();
+    lastActivityAt = Date.now();
+
+    idleCheckTimer = setInterval(() => {
+      if (!state.user) return;
+      if (Date.now() - lastActivityAt >= state.idleTimeoutMs) {
+        triggerIdleReverify();
+      }
+    }, 15000);
+
+    if (state.user && state.user.role === "super_admin") {
+      pollSecurityAlerts({ initial: true });
+      alertPollTimer = setInterval(() => {
+        if (!state.user || state.user.role !== "super_admin") return;
+        if (document.visibilityState === "hidden") return;
+        pollSecurityAlerts({ initial: false });
+      }, ALERT_POLL_INTERVAL_MS);
+    }
+  }
+
+  ["pointerdown", "keydown", "touchstart", "scroll"].forEach((evt) => {
+    window.addEventListener(evt, recordUserActivity, { passive: true });
+  });
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible" && state.user) {
+      if (Date.now() - lastActivityAt >= state.idleTimeoutMs) {
+        triggerIdleReverify();
+      } else if (state.user.role === "super_admin") {
+        pollSecurityAlerts({ initial: false });
+      }
+    }
+  });
 
   /* ---------- DOM Helpers ---------- */
   const el = (id) => document.getElementById(id);
@@ -157,12 +264,22 @@
       opts.headers["Content-Type"] = "application/json";
       opts.body = JSON.stringify(opts.body);
     }
+    const methodUpper = String(opts.method || "GET").toUpperCase();
+    if (state.csrfToken && methodUpper !== "GET" && methodUpper !== "HEAD" && methodUpper !== "OPTIONS") {
+      opts.headers["X-CSRF-Token"] = state.csrfToken;
+    }
     const resp = await fetch(path, opts);
     const data = await resp.json().catch(() => null);
     if (resp.status === 401 && !path.includes("/auth/google") && !path.includes("/api/admin/me")) {
-      state.user = null;
-      renderAuthGate();
-      showLoginError("Your session expired. Please sign in again with Google.");
+      if (data && data.code === "SESSION_IDLE_EXPIRED") {
+        triggerIdleReverify(data.error);
+      } else {
+        stopSecurityTimers();
+        state.user = null;
+        state.csrfToken = "";
+        renderAuthGate({ autoVerify: true });
+        showLoginError((data && data.error) || "Your session expired. Please sign in again with Google.");
+      }
       throw new Error((data && data.error) || "Session expired.");
     }
     if (!resp.ok || !data || data.error) {
@@ -216,10 +333,10 @@
   });
 
   /* ---------- Google One Tap Auth ---------- */
-  function renderAuthGate() {
+  function renderAuthGate({ autoVerify = false } = {}) {
     el("adminLoginView").hidden = false;
     el("adminAppView").hidden = true;
-    initGoogleOneTap();
+    initGoogleOneTap({ autoVerify });
   }
 
   function waitForGoogleScript(maxMs = 8000) {
@@ -241,7 +358,7 @@
   }
 
   let gsiInitialized = false;
-  async function initGoogleOneTap() {
+  async function initGoogleOneTap({ autoVerify = false } = {}) {
     const banner = el("adminSetupBanner");
     if (!state.config) return;
 
@@ -265,11 +382,13 @@
       return;
     }
 
+    const allowAutoSelect = autoVerify && !skipAutoSelectNext;
     if (!gsiInitialized) {
       window.google.accounts.id.initialize({
         client_id: state.config.googleClientId,
         callback: handleGoogleCredential,
-        auto_select: false,
+        auto_select: true,
+        use_fedcm_for_prompt: true,
         cancel_on_tap_outside: false,
         ux_mode: "popup",
       });
@@ -288,10 +407,16 @@
       });
     }
 
-    try {
-      window.google.accounts.id.prompt();
-    } catch {
-      // One Tap prompt may be suppressed by browser cooldown; button fallback stays ready.
+    if (!skipAutoSelectNext) {
+      try {
+        window.google.accounts.id.prompt((notification) => {
+          if (allowAutoSelect && notification && (notification.isNotDisplayed() || notification.isSkippedMoment())) {
+            setIdleHint("Tap Sign in with Google below to resume your session.");
+          }
+        });
+      } catch {
+        // Button fallback stays ready.
+      }
     }
   }
 
@@ -308,6 +433,12 @@
         body: { credential: response.credential },
       });
       state.user = data.user;
+      state.csrfToken = data.csrfToken || "";
+      if (Number(data.idleTimeoutSeconds) > 0) {
+        state.idleTimeoutMs = Number(data.idleTimeoutSeconds) * 1000;
+      }
+      setIdleHint("");
+      skipAutoSelectNext = false;
       await enterDashboard();
     } catch (err) {
       showLoginError(err.message || "Google sign-in failed.");
@@ -358,9 +489,11 @@
 
     el("usersTabBtn").hidden = !isSuper;
     el("auditTabBtn").hidden = !isSuper;
+    el("alertsTabBtn").hidden = !isSuper;
     el("superStorageStrip").hidden = !isSuper;
     switchTab("drive");
 
+    startSecurityTimers();
     if (isSuper) {
       loadSuperStorageStats();
     }
@@ -391,7 +524,10 @@
       }
     }
     invalidateFolderCache();
+    stopSecurityTimers();
+    skipAutoSelectNext = true;
     state.user = null;
+    state.csrfToken = "";
     state.currentFolderId = null;
     state.rootFolders = [];
     state.folders = [];
@@ -399,7 +535,8 @@
     state.miniPermFolders = [];
     const strip = el("superStorageStrip");
     if (strip) strip.hidden = true;
-    renderAuthGate();
+    setIdleHint("");
+    renderAuthGate({ autoVerify: false });
     showToast("Signed out.");
   });
 
@@ -415,9 +552,11 @@
     el("tabDrive").hidden = target !== "drive";
     el("tabUsers").hidden = target !== "users";
     el("tabAudit").hidden = target !== "audit";
+    el("tabAlerts").hidden = target !== "alerts";
 
     if (target === "users") loadUsers();
     if (target === "audit") loadAuditLogs();
+    if (target === "alerts") loadSecurityAlerts();
   }
 
   document.querySelectorAll(".admin-tab").forEach((btn) => {
@@ -431,30 +570,21 @@
   const inFlightFolders = new Map(); // key -> Promise
   let navSeq = 0;
 
-  /* ---------- URL Masking (Copy/Share URL shares the general website "/") ---------- */
-  function maskAdminUrlToRoot(histState) {
-    try {
-      const nextState = histState !== undefined ? histState : window.history.state || { uitAdminFolder: state.currentFolderId || null };
-      if (window.location.pathname !== "/" || window.location.search || window.location.hash) {
-        window.history.replaceState(nextState, "", "/");
-      }
-      adminUrlMasked = true;
-    } catch {
-      // Ignore restricted history edge cases
-    }
-  }
-
+  /* ---------- Folder Navigation History (Always stays on /vegetable/ so refresh never leaves Admin Console) ---------- */
   function pushFolderHistory(folderId, { replace = false } = {}) {
     try {
+      const nextUrl = new URL("/vegetable/", window.location.origin);
+      if (folderId && /^[A-Za-z0-9_-]{10,80}$/.test(folderId)) {
+        nextUrl.searchParams.set("folder", folderId);
+      }
       const histState = { uitAdminFolder: folderId || null };
-      // Keep the visible URL strictly masked as "/" once masking starts (or after replace/push)
-      const maskedPath = adminUrlMasked ? "/" : window.location.pathname + window.location.search;
+      const targetPath = nextUrl.pathname + nextUrl.search;
       if (replace) {
-        window.history.replaceState(histState, "", maskedPath);
+        window.history.replaceState(histState, "", targetPath);
       } else {
         const curId = (window.history.state && window.history.state.uitAdminFolder) || null;
         if (curId !== (folderId || null)) {
-          window.history.pushState(histState, "", maskedPath);
+          window.history.pushState(histState, "", targetPath);
         }
       }
     } catch {
@@ -525,16 +655,8 @@
         // Ignore
       }
       closeModal("adminInstallModal");
-      maskAdminUrlToRoot();
       showToast("UIT Admin Console installed!");
     });
-
-    // Only mask the visible URL to "/" AFTER the separate Admin Console app is installed
-    // (or when already running inside standalone mode). Masking before install caused
-    // Chrome/Android to open the already-installed main app instead of installing UIT Admin.
-    if (isAdminAppInstalled()) {
-      maskAdminUrlToRoot();
-    }
 
     const dismissBtn = el("adminInstallDismissBtn");
     const closeBtn = el("adminInstallCloseBtn");
@@ -567,7 +689,6 @@
                 // Ignore
               }
               closeModal("adminInstallModal");
-              maskAdminUrlToRoot();
             } else {
               dismissAdminInstallForSession();
             }
@@ -936,8 +1057,9 @@
     }
     el("previewModalTitle").textContent = file.name || "Preview";
     const driveLink = el("previewModalDriveLink");
-    if (file.url) {
-      driveLink.href = file.url;
+    const safeUrl = safeHttpsUrl(file.url);
+    if (safeUrl) {
+      driveLink.href = safeUrl;
       driveLink.hidden = false;
     } else {
       driveLink.hidden = true;
@@ -947,7 +1069,7 @@
       window.history.pushState(
         { uitAdminFolder: state.currentFolderId || null, uitAdminModal: "previewModal" },
         "",
-        adminUrlMasked ? "/" : window.location.pathname + window.location.search
+        window.location.pathname + window.location.search
       );
     } catch {
       // Ignore
@@ -1204,9 +1326,10 @@
           previewBtn.addEventListener("click", () => openFilePreview(file));
           actions.appendChild(previewBtn);
 
-          if (file.url) {
+          const safeUrl = safeHttpsUrl(file.url);
+          if (safeUrl) {
             const viewLink = node("a", "admin-btn admin-btn-outline admin-btn-sm", "Drive");
-            viewLink.href = file.url;
+            viewLink.href = safeUrl;
             viewLink.target = "_blank";
             viewLink.rel = "noopener noreferrer";
             actions.appendChild(viewLink);
@@ -2665,7 +2788,7 @@
       }
 
       const info = node("div", "");
-      info.appendChild(node("div", "admin-user-card-email", u.email));
+      info.appendChild(node("div", "admin-user-card-email", displayEmail(u.email)));
       const meta = [
         u.displayName || "",
         u.isBootstrap ? "Owner" : "",
@@ -2839,7 +2962,7 @@
         const row = node("div", "admin-audit-row");
         const main = node("div", "admin-audit-main");
         main.appendChild(node("span", "admin-tag-pill is-crimson", log.action));
-        main.appendChild(document.createTextNode(`  ${log.actorEmail} → ${log.targetName || log.targetId || log.targetType}`));
+        main.appendChild(document.createTextNode(`  ${displayEmail(log.actorEmail)} → ${log.targetName || log.targetId || log.targetType}`));
         row.appendChild(main);
         row.appendChild(node("div", "admin-audit-time", formatDate(log.createdAt)));
         list.appendChild(row);
@@ -2852,11 +2975,116 @@
   el("auditActionFilter").addEventListener("change", loadAuditLogs);
   el("auditRefreshBtn").addEventListener("click", loadAuditLogs);
 
+  /* ---------- Data Masking Toggle ---------- */
+  if (el("toggleEmailMaskBtn")) {
+    el("toggleEmailMaskBtn").addEventListener("click", () => {
+      state.unmaskEmails = !state.unmaskEmails;
+      el("toggleEmailMaskBtn").textContent = state.unmaskEmails ? "Mask Emails" : "Show Emails";
+      if (state.users.length > 0) renderUsers();
+      if (state.activeTab === "audit") loadAuditLogs();
+    });
+  }
+
+  /* ---------- Real-Time Security Alerts (Super Admin Only) ---------- */
+  function updateAlertsBadge(count) {
+    state.unreadAlerts = Number(count) || 0;
+    const badge = el("alertsUnreadBadge");
+    if (!badge) return;
+    if (state.unreadAlerts > 0) {
+      badge.textContent = state.unreadAlerts > 99 ? "99+" : String(state.unreadAlerts);
+      badge.hidden = false;
+    } else {
+      badge.hidden = true;
+    }
+  }
+
+  function renderSecurityAlerts() {
+    const list = el("alertsList");
+    if (!list) return;
+    list.replaceChildren();
+    if (!state.alerts || state.alerts.length === 0) {
+      list.appendChild(node("div", "admin-empty", "No security alerts recorded yet. All clear!"));
+      return;
+    }
+    state.alerts.forEach((a) => {
+      const card = node("div", `admin-alert-card${a.isRead ? "" : " is-unread"}`);
+      const main = node("div", "admin-alert-card-main");
+      const top = node("div", "admin-alert-top");
+      top.appendChild(node("span", `admin-sev-pill is-${a.severity || "medium"}`, a.severity || "medium"));
+      top.appendChild(node("span", "admin-tag-pill", a.category || "event"));
+      if (!a.isRead) top.appendChild(node("span", "admin-tag-pill is-crimson", "New"));
+      main.appendChild(top);
+      main.appendChild(node("div", "admin-alert-msg", a.message || ""));
+      const metaParts = [a.actorEmail ? `Actor: ${a.actorEmail}` : "", a.ipHint ? `Source: ${a.ipHint}` : ""].filter(Boolean);
+      if (metaParts.length > 0) main.appendChild(node("div", "admin-alert-meta", metaParts.join(" · ")));
+      card.appendChild(main);
+      card.appendChild(node("div", "admin-audit-time", formatDate(a.createdAt)));
+      list.appendChild(card);
+    });
+  }
+
+  async function pollSecurityAlerts({ initial = false } = {}) {
+    if (!state.user || state.user.role !== "super_admin") return;
+    try {
+      const data = await api("/api/admin/alerts?limit=40");
+      const nextAlerts = Array.isArray(data.alerts) ? data.alerts : [];
+      updateAlertsBadge(data.unreadCount);
+
+      if (initial || !alertsInitialized) {
+        alertsInitialized = true;
+        state.lastAlertId = nextAlerts.reduce((m, a) => Math.max(m, Number(a.id) || 0), 0);
+        state.alerts = nextAlerts;
+        if (state.activeTab === "alerts") renderSecurityAlerts();
+        return;
+      }
+
+      const fresh = nextAlerts.filter((a) => (Number(a.id) || 0) > state.lastAlertId);
+      if (fresh.length > 0) {
+        state.lastAlertId = nextAlerts.reduce((m, a) => Math.max(m, Number(a.id) || 0), state.lastAlertId);
+        const top = fresh[0];
+        if (top.severity === "critical" || top.severity === "high") {
+          showToast(`Security Alert: ${top.message}`, true);
+        }
+      }
+      state.alerts = nextAlerts;
+      if (state.activeTab === "alerts") renderSecurityAlerts();
+    } catch {
+      // Quietly ignore transient background poll failures
+    }
+  }
+
+  async function loadSecurityAlerts() {
+    const list = el("alertsList");
+    if (list) list.replaceChildren(node("div", "admin-empty", "Loading security alerts…"));
+    await pollSecurityAlerts({ initial: false });
+    renderSecurityAlerts();
+  }
+
+  if (el("alertsRefreshBtn")) {
+    el("alertsRefreshBtn").addEventListener("click", loadSecurityAlerts);
+  }
+  if (el("alertsAckBtn")) {
+    el("alertsAckBtn").addEventListener("click", async () => {
+      try {
+        await api("/api/admin/alerts/ack", { method: "POST" });
+        state.alerts = state.alerts.map((a) => ({ ...a, isRead: true }));
+        updateAlertsBadge(0);
+        renderSecurityAlerts();
+        showToast("All security alerts marked read.");
+      } catch (err) {
+        showToast(err.message || "Could not update alerts.", true);
+      }
+    });
+  }
+
   /* ---------- Boot ---------- */
   async function boot() {
     initAdminPwaAndMasking();
     try {
       state.config = await api("/api/admin/config");
+      if (Number(state.config && state.config.idleTimeoutSeconds) > 0) {
+        state.idleTimeoutMs = Number(state.config.idleTimeoutSeconds) * 1000;
+      }
     } catch {
       state.config = { configured: false, googleClientId: "", d1Bound: false, adminScriptConfigured: false };
     }
@@ -2865,13 +3093,21 @@
       const me = await api("/api/admin/me");
       if (me && me.user) {
         state.user = me.user;
+        state.csrfToken = me.csrfToken || "";
+        if (Number(me.idleTimeoutSeconds) > 0) {
+          state.idleTimeoutMs = Number(me.idleTimeoutSeconds) * 1000;
+        }
         await enterDashboard();
         return;
       }
-    } catch {
-      // Not signed in yet — fall through to One Tap gate
+    } catch (err) {
+      if (err && /15 minutes/i.test(String(err.message || ""))) {
+        triggerIdleReverify(err.message);
+        return;
+      }
+      // Not signed in yet — fall through to One Tap auto-verify gate
     }
-    renderAuthGate();
+    renderAuthGate({ autoVerify: true });
     maybeShowAdminInstallPrompt();
   }
 

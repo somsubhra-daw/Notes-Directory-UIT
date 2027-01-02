@@ -52,6 +52,7 @@
       </p>
 
       <div id="adminSetupBanner" class="admin-alert admin-alert-warn" hidden></div>
+      <div id="adminIdleHint" class="admin-alert admin-alert-info" hidden></div>
       <div id="adminLoginError" class="admin-alert admin-alert-error" role="alert" hidden></div>
 
       <div id="adminAuthSpinner" class="admin-spinner-row" hidden>
@@ -102,6 +103,9 @@
         <button type="button" class="admin-tab is-active" data-admin-tab="drive">Drive Manager</button>
         <button type="button" class="admin-tab" data-admin-tab="users" id="usersTabBtn" hidden>Admins &amp; Permissions</button>
         <button type="button" class="admin-tab" data-admin-tab="audit" id="auditTabBtn" hidden>Audit Log</button>
+        <button type="button" class="admin-tab" data-admin-tab="alerts" id="alertsTabBtn" hidden>
+          Security Alerts <span id="alertsUnreadBadge" class="admin-badge-count" hidden>0</span>
+        </button>
       </nav>
 
       <!-- Global inline alert / toast banner -->
@@ -211,6 +215,7 @@
           <div class="admin-section-head">
             <h2 class="admin-section-title">Authorized Accounts</h2>
             <span id="usersCountLabel" class="admin-count-pill">0</span>
+            <button type="button" id="toggleEmailMaskBtn" class="admin-btn admin-btn-ghost admin-btn-sm admin-mask-toggle">Show Emails</button>
           </div>
           <div id="usersList" class="admin-users-list"></div>
         </div>
@@ -240,6 +245,21 @@
           </div>
         </div>
         <div id="auditList" class="admin-audit-list"></div>
+      </section>
+
+      <!-- TAB 4: Real-Time Security Alerts (Super Admin Only) -->
+      <section id="tabAlerts" class="admin-panel" aria-label="Security Alerts" hidden>
+        <div class="admin-card admin-toolbar-card">
+          <div class="admin-breadcrumbs-row">
+            <h2 class="admin-card-title">Security Alerts</h2>
+            <div class="admin-action-group">
+              <button type="button" id="alertsAckBtn" class="admin-btn admin-btn-outline admin-btn-sm">Mark All Read</button>
+              <button type="button" id="alertsRefreshBtn" class="admin-btn admin-btn-ghost admin-btn-sm">Refresh</button>
+            </div>
+          </div>
+          <p class="admin-card-sub">Live feed of blocked login attempts, rate-limit locks, CSRF mismatches, and unauthorized folder/API probes. Emails &amp; IPs are masked for privacy.</p>
+        </div>
+        <div id="alertsList" class="admin-alerts-list"></div>
       </section>
     </div>
   </div>

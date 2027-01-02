@@ -1272,6 +1272,110 @@
   white-space: nowrap;
 }
 
+.admin-audit-time {
+  font-size: 0.82rem;
+  color: rgba(245, 242, 237, 0.56);
+  white-space: nowrap;
+}
+
+/* ---------- Security Alerts & Data Masking ---------- */
+.admin-badge-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  margin-left: 4px;
+  border-radius: 999px;
+  background-color: #B31626;
+  color: #F5F2ED;
+  font-family: var(--font-sans);
+  font-size: 0.72rem;
+  font-weight: 700;
+  line-height: 1;
+}
+
+.admin-mask-toggle {
+  margin-left: auto;
+}
+
+.admin-alerts-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.admin-alert-card {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 1px solid rgba(245, 242, 237, 0.14);
+  background-color: var(--glass-bg);
+  flex-wrap: wrap;
+}
+
+.admin-alert-card.is-unread {
+  border-color: #8B0D1A;
+  background-color: rgba(139, 13, 26, 0.12);
+}
+
+.admin-alert-card-main {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  flex: 1 1 260px;
+}
+
+.admin-alert-top {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.admin-alert-msg {
+  font-size: 0.96rem;
+  font-weight: 600;
+  color: #F5F2ED;
+  word-break: break-word;
+}
+
+.admin-alert-meta {
+  font-size: 0.82rem;
+  color: rgba(245, 242, 237, 0.6);
+}
+
+.admin-sev-pill {
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 0.68rem;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  border: 1px solid rgba(245, 242, 237, 0.22);
+  color: #F5F2ED;
+}
+
+.admin-sev-pill.is-critical,
+.admin-sev-pill.is-high {
+  background-color: #8B0D1A;
+  border-color: #B31626;
+}
+
+.admin-sev-pill.is-medium {
+  background-color: rgba(139, 13, 26, 0.28);
+  border-color: var(--accent-crimson-border);
+}
+
+.admin-sev-pill.is-info {
+  background-color: rgba(245, 242, 237, 0.08);
+}
+
 /* ---------- Modals ---------- */
 .admin-modal-backdrop {
   position: fixed;

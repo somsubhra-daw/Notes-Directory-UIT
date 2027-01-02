@@ -325,6 +325,10 @@ async function handleWorkerRequest(request, env, ctx) {
       }
       const adminHeaders = new Headers(adminResp.headers);
       adminHeaders.set("X-Robots-Tag", "noindex, noarchive, nosnippet, noai, noimageai");
+      adminHeaders.set("X-Content-Type-Options", "nosniff");
+      adminHeaders.set("X-Frame-Options", "DENY");
+      adminHeaders.set("Referrer-Policy", "no-referrer");
+      adminHeaders.set("Permissions-Policy", "camera=(), microphone=(), geolocation=()");
       adminHeaders.set("Cache-Control", "no-store");
       adminHeaders.set("Cross-Origin-Opener-Policy", "same-origin-allow-popups");
       adminHeaders.set(
@@ -339,7 +343,17 @@ async function handleWorkerRequest(request, env, ctx) {
     }
 
     if (path.startsWith("/api/admin/")) {
-      return handleAdminApiRequest(request, env, ctx, url);
+      const adminApiResp = await handleAdminApiRequest(request, env, ctx, url);
+      const secHeaders = new Headers(adminApiResp.headers);
+      secHeaders.set("X-Content-Type-Options", "nosniff");
+      secHeaders.set("Referrer-Policy", "no-referrer");
+      secHeaders.set("X-Frame-Options", "DENY");
+      if (!secHeaders.has("Cache-Control")) secHeaders.set("Cache-Control", "no-store");
+      return new Response(adminApiResp.body, {
+        status: adminApiResp.status,
+        statusText: adminApiResp.statusText,
+        headers: secHeaders,
+      });
     }
 
     if (path.startsWith("/api/")) {
@@ -3547,23 +3561,206 @@ function getValidatedAdminUpstream(env) {
   return { upstreamUrl: parsed, secret };
 }
 
+const ADMIN_SESSION_IDLE_SECONDS = 15 * 60; // 15-min inactivity timeout
+const ADMIN_LOGIN_IP_MAX_ATTEMPTS = 10;
+const ADMIN_LOGIN_IP_WINDOW_SECONDS = 10 * 60;
+const ADMIN_LOGIN_EMAIL_MAX_ATTEMPTS = 5;
+const ADMIN_LOGIN_EMAIL_WINDOW_SECONDS = 15 * 60;
+const ADMIN_LOGIN_LOCK_SECONDS = 15 * 60;
+
+function isAllowedLocalhostPair(originUrl, reqUrl) {
+  return (
+    (originUrl.protocol === "http:" || originUrl.protocol === "https:") &&
+    (originUrl.hostname === "localhost" || originUrl.hostname === "127.0.0.1") &&
+    (reqUrl.hostname === "localhost" || reqUrl.hostname === "127.0.0.1")
+  );
+}
+
 function isSameOriginAdminRequest(request, reqUrl) {
+  const secFetchSite = String(request.headers.get("Sec-Fetch-Site") || "").toLowerCase();
+  if (secFetchSite === "cross-site") return false;
+
   const origin = request.headers.get("Origin");
-  if (!origin) return true;
-  if (origin === reqUrl.origin) return true;
-  try {
-    const parsed = new URL(origin);
-    if (
-      (parsed.protocol === "http:" || parsed.protocol === "https:") &&
-      (parsed.hostname === "localhost" || parsed.hostname === "127.0.0.1") &&
-      (reqUrl.hostname === "localhost" || reqUrl.hostname === "127.0.0.1")
-    ) {
-      return true;
+  if (origin) {
+    if (origin === reqUrl.origin) return true;
+    try {
+      const parsed = new URL(origin);
+      return isAllowedLocalhostPair(parsed, reqUrl);
+    } catch {
+      return false;
     }
-  } catch {
-    return false;
+  }
+
+  // Fallback to Referer only when Origin header is omitted; reject if BOTH are missing.
+  const referer = request.headers.get("Referer");
+  if (referer) {
+    try {
+      const parsed = new URL(referer);
+      if (parsed.origin === reqUrl.origin) return true;
+      return isAllowedLocalhostPair(parsed, reqUrl);
+    } catch {
+      return false;
+    }
   }
   return false;
+}
+
+function timingSafeStrEqual(a, b) {
+  const sa = String(a || "");
+  const sb = String(b || "");
+  if (!sa || !sb || sa.length !== sb.length) return false;
+  let diff = 0;
+  for (let i = 0; i < sa.length; i++) {
+    diff |= sa.charCodeAt(i) ^ sb.charCodeAt(i);
+  }
+  return diff === 0;
+}
+
+function maskEmailAddress(email) {
+  const s = String(email || "").trim().toLowerCase();
+  const at = s.indexOf("@");
+  if (at <= 0) return s ? "***" : "";
+  const local = s.slice(0, at);
+  const domain = s.slice(at + 1);
+  const head = local.slice(0, Math.min(2, local.length));
+  return `${head}***@${domain}`;
+}
+
+function maskDriveId(id) {
+  const s = String(id || "").trim();
+  if (s.length <= 10) return s;
+  return `${s.slice(0, 5)}…${s.slice(-4)}`;
+}
+
+async function computeIpHintAndHash(request, env) {
+  const rawIp =
+    request.headers.get("CF-Connecting-IP") ||
+    (request.headers.get("X-Forwarded-For") || "").split(",")[0].trim() ||
+    "unknown";
+  const salt = String(env.ADMIN_APPS_SCRIPT_SECRET || env.GOOGLE_CLIENT_ID || "uit-admin-salt");
+  const digest = await computeSha256Hex(`${salt}:ip:${rawIp}`);
+  return { ipHash: digest.slice(0, 32), ipHint: `ip-${digest.slice(0, 8)}` };
+}
+
+let adminSecurityTablesEnsured = false;
+
+async function ensureAdminSecurityTables(env) {
+  if (adminSecurityTablesEnsured || !env.ADMIN_DB) return;
+  try {
+    await env.ADMIN_DB.batch([
+      env.ADMIN_DB.prepare(
+        `CREATE TABLE IF NOT EXISTS admin_session_meta (
+           token_hash TEXT PRIMARY KEY,
+           csrf_token TEXT NOT NULL,
+           last_activity_at INTEGER NOT NULL
+         )`
+      ),
+      env.ADMIN_DB.prepare(
+        `CREATE TABLE IF NOT EXISTS admin_login_attempts (
+           bucket_key TEXT PRIMARY KEY,
+           attempts INTEGER NOT NULL DEFAULT 0,
+           window_start INTEGER NOT NULL,
+           locked_until INTEGER NOT NULL DEFAULT 0
+         )`
+      ),
+      env.ADMIN_DB.prepare(
+        `CREATE TABLE IF NOT EXISTS admin_security_alerts (
+           id INTEGER PRIMARY KEY AUTOINCREMENT,
+           severity TEXT NOT NULL,
+           category TEXT NOT NULL,
+           actor_email TEXT NOT NULL DEFAULT '',
+           ip_hint TEXT NOT NULL DEFAULT '',
+           message TEXT NOT NULL,
+           metadata TEXT NOT NULL DEFAULT '{}',
+           is_read INTEGER NOT NULL DEFAULT 0,
+           created_at TEXT NOT NULL DEFAULT (datetime('now'))
+         )`
+      ),
+    ]);
+    adminSecurityTablesEnsured = true;
+  } catch {
+    // Retry on next request
+  }
+}
+
+async function writeSecurityAlert(env, severity, category, actorEmail, ipHint, message, metadata = {}) {
+  if (!env.ADMIN_DB) return;
+  await ensureAdminSecurityTables(env);
+  try {
+    const safeSeverity = ["info", "medium", "high", "critical"].includes(severity) ? severity : "medium";
+    await env.ADMIN_DB.prepare(
+      `INSERT INTO admin_security_alerts (severity, category, actor_email, ip_hint, message, metadata)
+       VALUES (?, ?, ?, ?, ?, ?)`
+    )
+      .bind(
+        safeSeverity,
+        cleanText(category, 40),
+        maskEmailAddress(actorEmail),
+        cleanText(ipHint, 24),
+        cleanText(message, 220),
+        JSON.stringify(metadata || {}).slice(0, 600)
+      )
+      .run();
+  } catch {
+    // Non-fatal alert logging failure
+  }
+}
+
+async function checkLoginRateBucket(env, bucketKey, nowSec) {
+  await ensureAdminSecurityTables(env);
+  try {
+    const row = await env.ADMIN_DB.prepare(
+      `SELECT attempts, window_start, locked_until FROM admin_login_attempts WHERE bucket_key = ? LIMIT 1`
+    )
+      .bind(bucketKey)
+      .first();
+    if (row && Number(row.locked_until) > nowSec) {
+      return { blocked: true, retryAfter: Math.max(1, Number(row.locked_until) - nowSec) };
+    }
+    return { blocked: false, retryAfter: 0 };
+  } catch {
+    return { blocked: false, retryAfter: 0 };
+  }
+}
+
+async function recordLoginFailure(env, bucketKey, maxAttempts, windowSec, nowSec) {
+  await ensureAdminSecurityTables(env);
+  try {
+    const row = await env.ADMIN_DB.prepare(
+      `SELECT attempts, window_start, locked_until FROM admin_login_attempts WHERE bucket_key = ? LIMIT 1`
+    )
+      .bind(bucketKey)
+      .first();
+    let attempts = 1;
+    let windowStart = nowSec;
+    if (row && nowSec - Number(row.window_start) < windowSec) {
+      attempts = Number(row.attempts || 0) + 1;
+      windowStart = Number(row.window_start);
+    }
+    const lockedUntil = attempts >= maxAttempts ? nowSec + ADMIN_LOGIN_LOCK_SECONDS : 0;
+    await env.ADMIN_DB.prepare(
+      `INSERT INTO admin_login_attempts (bucket_key, attempts, window_start, locked_until)
+       VALUES (?, ?, ?, ?)
+       ON CONFLICT(bucket_key) DO UPDATE SET
+         attempts = excluded.attempts,
+         window_start = excluded.window_start,
+         locked_until = excluded.locked_until`
+    )
+      .bind(bucketKey, attempts, windowStart, lockedUntil)
+      .run();
+    return { locked: lockedUntil > 0, attempts };
+  } catch {
+    return { locked: false, attempts: 0 };
+  }
+}
+
+async function clearLoginBucket(env, bucketKey) {
+  await ensureAdminSecurityTables(env);
+  try {
+    await env.ADMIN_DB.prepare(`DELETE FROM admin_login_attempts WHERE bucket_key = ?`).bind(bucketKey).run();
+  } catch {
+    // Non-fatal
+  }
 }
 
 function parseCookieValue(cookieHeader, name) {
@@ -3583,7 +3780,7 @@ function parseCookieValue(cookieHeader, name) {
 
 function buildAdminSessionCookie(token, maxAgeSeconds, reqUrl) {
   const secureFlag = reqUrl.protocol === "https:" ? "; Secure" : "";
-  return `${ADMIN_SESSION_COOKIE}=${token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAgeSeconds}${secureFlag}`;
+  return `${ADMIN_SESSION_COOKIE}=${token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${maxAgeSeconds}${secureFlag}`;
 }
 
 function randomHexToken(byteLen = 32) {
@@ -3690,7 +3887,7 @@ async function verifyGoogleIdToken(credential, expectedClientId, reqUrl) {
   }
 
   const rawPic = typeof payload.picture === "string" ? payload.picture.trim() : "";
-  const pictureUrl = rawPic.startsWith("https://lh3.googleusercontent.com/") ? rawPic : "";
+  const pictureUrl = /^https:\/\/lh[3-6]\.googleusercontent\.com\//i.test(rawPic) ? rawPic : "";
 
   return {
     email,
@@ -3699,8 +3896,9 @@ async function verifyGoogleIdToken(credential, expectedClientId, reqUrl) {
   };
 }
 
-async function getAdminSessionUser(request, env) {
+async function getAdminSessionUser(request, env, { touchActivity = true } = {}) {
   if (!env.ADMIN_DB) return { error: "Cloudflare D1 binding ADMIN_DB is not configured.", status: 503 };
+  await ensureAdminSecurityTables(env);
   const token = parseCookieValue(request.headers.get("Cookie"), ADMIN_SESSION_COOKIE);
   if (!token || token.length < 32) {
     return { error: "Authentication required.", status: 401 };
@@ -3709,9 +3907,11 @@ async function getAdminSessionUser(request, env) {
   const nowSec = Math.floor(Date.now() / 1000);
 
   const row = await env.ADMIN_DB.prepare(
-    `SELECT a.email, a.role, a.display_name, a.picture_url, a.is_active, a.last_login_at, s.expires_at
+    `SELECT a.email, a.role, a.display_name, a.picture_url, a.is_active, a.last_login_at, s.expires_at,
+            m.csrf_token, m.last_activity_at
      FROM sessions s
      JOIN admins a ON a.email = s.email
+     LEFT JOIN admin_session_meta m ON m.token_hash = s.token_hash
      WHERE s.token_hash = ? LIMIT 1`
   )
     .bind(tokenHash)
@@ -3719,6 +3919,34 @@ async function getAdminSessionUser(request, env) {
 
   if (!row || Number(row.expires_at) <= nowSec || Number(row.is_active) !== 1) {
     return { error: "Session expired or revoked. Please sign in again.", status: 401 };
+  }
+
+  // Enforce strict 15-minute server-side inactivity timeout
+  const lastActivity = Number(row.last_activity_at) || 0;
+  if (lastActivity > 0 && nowSec - lastActivity >= ADMIN_SESSION_IDLE_SECONDS) {
+    await env.ADMIN_DB.batch([
+      env.ADMIN_DB.prepare(`DELETE FROM sessions WHERE token_hash = ?`).bind(tokenHash),
+      env.ADMIN_DB.prepare(`DELETE FROM admin_session_meta WHERE token_hash = ?`).bind(tokenHash),
+    ]).catch(() => {});
+    return {
+      error: "Session paused after 15 minutes of inactivity. Verifying your Google account…",
+      code: "SESSION_IDLE_EXPIRED",
+      status: 401,
+    };
+  }
+
+  // Ensure CSRF token exists even for sessions created before this upgrade
+  let csrfToken = row.csrf_token || "";
+  if (!csrfToken || (touchActivity && nowSec - lastActivity >= 30)) {
+    if (!csrfToken) csrfToken = randomHexToken(24);
+    await env.ADMIN_DB.prepare(
+      `INSERT INTO admin_session_meta (token_hash, csrf_token, last_activity_at)
+       VALUES (?, ?, ?)
+       ON CONFLICT(token_hash) DO UPDATE SET last_activity_at = excluded.last_activity_at`
+    )
+      .bind(tokenHash, csrfToken, touchActivity ? nowSec : lastActivity || nowSec)
+      .run()
+      .catch(() => {});
   }
 
   const permsRes = await env.ADMIN_DB.prepare(
@@ -3743,6 +3971,8 @@ async function getAdminSessionUser(request, env) {
       permissions,
     },
     tokenHash,
+    csrfToken,
+    idleTimeoutSeconds: ADMIN_SESSION_IDLE_SECONDS,
   };
 }
 
@@ -4055,10 +4285,12 @@ function isUnorganisedBreadcrumbPath(breadcrumbs) {
 async function handleAdminApiRequest(request, env, ctx, reqUrl) {
   const path = reqUrl.pathname;
   const method = request.method;
+  const { ipHash, ipHint } = await computeIpHintAndHash(request, env);
 
-  // Strict same-origin CSRF guard for all state-changing admin endpoints
+  // Strict same-origin + Sec-Fetch-Site CSRF guard for all state-changing admin endpoints
   if (method !== "GET" && method !== "HEAD" && method !== "OPTIONS") {
     if (!isSameOriginAdminRequest(request, reqUrl)) {
+      await writeSecurityAlert(env, "high", "csrf_blocked", "", ipHint, `Blocked cross-origin ${method} ${path}`, { path, method });
       return jsonError("Forbidden origin.", 403);
     }
   }
@@ -4072,10 +4304,11 @@ async function handleAdminApiRequest(request, env, ctx, reqUrl) {
       googleClientId,
       d1Bound: Boolean(env.ADMIN_DB),
       adminScriptConfigured: !adminScriptCfg.error,
+      idleTimeoutSeconds: ADMIN_SESSION_IDLE_SECONDS,
     });
   }
 
-  // 2. Google One Tap sign-in
+  // 2. Google One Tap sign-in (with IP + email rate limiting & credential-stuffing alerts)
   if (path === "/api/admin/auth/google" && method === "POST") {
     if (!env.ADMIN_DB) {
       return jsonError("Cloudflare D1 database (ADMIN_DB) is not bound yet.", 503);
@@ -4083,6 +4316,16 @@ async function handleAdminApiRequest(request, env, ctx, reqUrl) {
     const clientId = String(env.GOOGLE_CLIENT_ID || "").trim();
     if (!clientId) {
       return jsonError("GOOGLE_CLIENT_ID is not configured in Cloudflare Worker Settings.", 503);
+    }
+
+    const nowSec = Math.floor(Date.now() / 1000);
+    const ipBucket = `ip:${ipHash}`;
+    const ipRate = await checkLoginRateBucket(env, ipBucket, nowSec);
+    if (ipRate.blocked) {
+      await writeSecurityAlert(env, "critical", "rate_limited", "", ipHint, "IP temporarily locked after excessive login failures", { retryAfter: ipRate.retryAfter });
+      return jsonError("Too many failed sign-in attempts. Please wait 15 minutes and try again.", 429, {
+        "Retry-After": String(ipRate.retryAfter),
+      });
     }
 
     let body;
@@ -4096,7 +4339,27 @@ async function handleAdminApiRequest(request, env, ctx, reqUrl) {
     try {
       identity = await verifyGoogleIdToken(body && body.credential, clientId, reqUrl);
     } catch (err) {
+      const fail = await recordLoginFailure(env, ipBucket, ADMIN_LOGIN_IP_MAX_ATTEMPTS, ADMIN_LOGIN_IP_WINDOW_SECONDS, nowSec);
+      await writeSecurityAlert(
+        env,
+        fail.locked ? "critical" : "high",
+        "login_invalid_token",
+        "",
+        ipHint,
+        `Rejected invalid Google sign-in token (attempt #${fail.attempts})`,
+        { locked: fail.locked }
+      );
       return jsonError(err && err.message ? err.message : "Google sign-in verification failed.", 401);
+    }
+
+    const emailHash = (await computeSha256Hex(`email:${identity.email}`)).slice(0, 24);
+    const emailBucket = `em:${emailHash}`;
+    const emailRate = await checkLoginRateBucket(env, emailBucket, nowSec);
+    if (emailRate.blocked) {
+      await writeSecurityAlert(env, "high", "rate_limited", identity.email, ipHint, "Email temporarily locked after repeated unauthorized attempts", { retryAfter: emailRate.retryAfter });
+      return jsonError("Too many attempts for this account. Please wait 15 minutes.", 429, {
+        "Retry-After": String(emailRate.retryAfter),
+      });
     }
 
     const bootstrapSet = getBootstrapSuperAdmins(env);
@@ -4123,8 +4386,21 @@ async function handleAdminApiRequest(request, env, ctx, reqUrl) {
         .bind(identity.email)
         .first();
       if (!existing || Number(existing.is_active) !== 1) {
+        const [ipFail, emFail] = await Promise.all([
+          recordLoginFailure(env, ipBucket, ADMIN_LOGIN_IP_MAX_ATTEMPTS, ADMIN_LOGIN_IP_WINDOW_SECONDS, nowSec),
+          recordLoginFailure(env, emailBucket, ADMIN_LOGIN_EMAIL_MAX_ATTEMPTS, ADMIN_LOGIN_EMAIL_WINDOW_SECONDS, nowSec),
+        ]);
+        await writeSecurityAlert(
+          env,
+          ipFail.locked || emFail.locked ? "critical" : "high",
+          "login_denied",
+          identity.email,
+          ipHint,
+          existing ? "Disabled account attempted login" : "Unauthorized Google account attempted login",
+          { disabled: Boolean(existing), locked: ipFail.locked || emFail.locked }
+        );
         return jsonError(
-          `Access denied: ${identity.email} is not authorized. Ask a Super Admin to add your email.`,
+          `Access denied: ${maskEmailAddress(identity.email)} is not authorized. Ask a Super Admin to add your email.`,
           403
         );
       }
@@ -4135,19 +4411,27 @@ async function handleAdminApiRequest(request, env, ctx, reqUrl) {
         .run();
     }
 
-    // Create opaque server-side session token (hash stored in D1)
+    // Successful auth clears failure counters
+    await Promise.all([clearLoginBucket(env, ipBucket), clearLoginBucket(env, emailBucket)]);
+
+    // Create opaque server-side session token + per-session CSRF token
     const token = randomHexToken(32);
     const tokenHash = await computeSha256Hex(token);
-    const nowSec = Math.floor(Date.now() / 1000);
+    const csrfToken = randomHexToken(24);
     const expiresAt = nowSec + ADMIN_SESSION_TTL_SECONDS;
     const ua = cleanText(request.headers.get("User-Agent") || "", 180);
 
-    await env.ADMIN_DB.prepare(`DELETE FROM sessions WHERE expires_at <= ?`).bind(nowSec).run();
-    await env.ADMIN_DB.prepare(
-      `INSERT INTO sessions (token_hash, email, expires_at, user_agent) VALUES (?, ?, ?, ?)`
-    )
-      .bind(tokenHash, identity.email, expiresAt, ua)
-      .run();
+    await ensureAdminSecurityTables(env);
+    await env.ADMIN_DB.batch([
+      env.ADMIN_DB.prepare(`DELETE FROM sessions WHERE expires_at <= ?`).bind(nowSec),
+      env.ADMIN_DB.prepare(`DELETE FROM admin_session_meta WHERE last_activity_at <= ?`).bind(nowSec - ADMIN_SESSION_TTL_SECONDS),
+      env.ADMIN_DB.prepare(
+        `INSERT INTO sessions (token_hash, email, expires_at, user_agent) VALUES (?, ?, ?, ?)`
+      ).bind(tokenHash, identity.email, expiresAt, ua),
+      env.ADMIN_DB.prepare(
+        `INSERT INTO admin_session_meta (token_hash, csrf_token, last_activity_at) VALUES (?, ?, ?)`
+      ).bind(tokenHash, csrfToken, nowSec),
+    ]);
 
     const userRow = await env.ADMIN_DB.prepare(
       `SELECT email, role, display_name, picture_url, last_login_at FROM admins WHERE email = ? LIMIT 1`
@@ -4161,11 +4445,13 @@ async function handleAdminApiRequest(request, env, ctx, reqUrl) {
       .bind(identity.email)
       .all();
 
-    await writeAdminAuditLog(env, identity.email, "login", "admin", identity.email, identity.email);
+    await writeAdminAuditLog(env, identity.email, "login", "admin", identity.email, identity.email, { ipHint });
 
     return jsonOk(
       {
         ok: true,
+        csrfToken,
+        idleTimeoutSeconds: ADMIN_SESSION_IDLE_SECONDS,
         user: {
           email: userRow.email,
           role: userRow.role,
@@ -4192,7 +4478,11 @@ async function handleAdminApiRequest(request, env, ctx, reqUrl) {
       const token = parseCookieValue(request.headers.get("Cookie"), ADMIN_SESSION_COOKIE);
       if (token) {
         const hash = await computeSha256Hex(token);
-        await env.ADMIN_DB.prepare(`DELETE FROM sessions WHERE token_hash = ?`).bind(hash).run();
+        await ensureAdminSecurityTables(env);
+        await env.ADMIN_DB.batch([
+          env.ADMIN_DB.prepare(`DELETE FROM sessions WHERE token_hash = ?`).bind(hash),
+          env.ADMIN_DB.prepare(`DELETE FROM admin_session_meta WHERE token_hash = ?`).bind(hash),
+        ]).catch(() => {});
       }
     }
     return jsonOk(
@@ -4205,20 +4495,103 @@ async function handleAdminApiRequest(request, env, ctx, reqUrl) {
   }
 
   // Require valid authenticated D1 session for all remaining /api/admin/* endpoints
-  const auth = await getAdminSessionUser(request, env);
+  // Polling /api/admin/alerts must NOT extend idle inactivity timeout!
+  const isBackgroundAlertPoll = path === "/api/admin/alerts" && method === "GET";
+  const auth = await getAdminSessionUser(request, env, { touchActivity: !isBackgroundAlertPoll });
   if (auth.error) {
-    return jsonError(auth.error, auth.status);
+    const extraHeaders = auth.code === "SESSION_IDLE_EXPIRED"
+      ? { "Set-Cookie": buildAdminSessionCookie("", 0, reqUrl), "Cache-Control": "no-store" }
+      : { "Cache-Control": "no-store" };
+    return new Response(
+      JSON.stringify({ error: auth.error, code: auth.code || "UNAUTHORIZED" }),
+      {
+        status: auth.status,
+        headers: { "Content-Type": "application/json", ...extraHeaders },
+      }
+    );
   }
   const user = auth.user;
 
-  // 4. Current user profile
+  // Per-session CSRF token validation for all authenticated state-changing requests
+  if (method !== "GET" && method !== "HEAD" && method !== "OPTIONS") {
+    const headerCsrf = String(request.headers.get("X-CSRF-Token") || "").trim();
+    if (!auth.csrfToken || !timingSafeStrEqual(headerCsrf, auth.csrfToken)) {
+      await writeSecurityAlert(env, "high", "csrf_blocked", user.email, ipHint, `Invalid or missing CSRF token on ${method} ${path}`, { path, method });
+      return jsonError("Security token mismatch. Please refresh and try again.", 403);
+    }
+  }
+
+  // 4. Current user profile (also hands client the active CSRF token + idle timeout)
   if (path === "/api/admin/me" && method === "GET") {
-    return jsonOk({ ok: true, user });
+    return jsonOk({
+      ok: true,
+      csrfToken: auth.csrfToken,
+      idleTimeoutSeconds: ADMIN_SESSION_IDLE_SECONDS,
+      user,
+    });
+  }
+
+  // Real-Time Security Alerts (Super Admin ONLY)
+  if (path === "/api/admin/alerts" && method === "GET") {
+    if (user.role !== "super_admin") {
+      await writeSecurityAlert(env, "high", "idor_probe", user.email, ipHint, "Non-super admin probed /api/admin/alerts");
+      return jsonError("Super Admin access required.", 403);
+    }
+    await ensureAdminSecurityTables(env);
+    const sinceId = Math.max(0, Math.floor(Number(reqUrl.searchParams.get("since") || "0") || 0));
+    const limitRaw = Number(reqUrl.searchParams.get("limit") || "40");
+    const limit = Math.min(100, Math.max(10, Number.isFinite(limitRaw) ? Math.floor(limitRaw) : 40));
+
+    const [alertsRes, unreadRow] = await Promise.all([
+      sinceId > 0
+        ? env.ADMIN_DB.prepare(
+            `SELECT id, severity, category, actor_email, ip_hint, message, metadata, is_read, created_at
+             FROM admin_security_alerts WHERE id > ? ORDER BY id DESC LIMIT ?`
+          )
+            .bind(sinceId, limit)
+            .all()
+        : env.ADMIN_DB.prepare(
+            `SELECT id, severity, category, actor_email, ip_hint, message, metadata, is_read, created_at
+             FROM admin_security_alerts ORDER BY id DESC LIMIT ?`
+          )
+            .bind(limit)
+            .all(),
+      env.ADMIN_DB.prepare(`SELECT COUNT(*) AS cnt FROM admin_security_alerts WHERE is_read = 0`).first(),
+    ]);
+
+    return jsonOk({
+      ok: true,
+      unreadCount: Number(unreadRow && unreadRow.cnt) || 0,
+      alerts: (alertsRes.results || []).map((a) => ({
+        id: a.id,
+        severity: a.severity,
+        category: a.category,
+        actorEmail: a.actor_email,
+        ipHint: a.ip_hint,
+        message: a.message,
+        metadata: a.metadata,
+        isRead: Number(a.is_read) === 1,
+        createdAt: a.created_at,
+      })),
+    });
+  }
+
+  if (path === "/api/admin/alerts/ack" && method === "POST") {
+    if (user.role !== "super_admin") {
+      await writeSecurityAlert(env, "high", "idor_probe", user.email, ipHint, "Non-super admin probed /api/admin/alerts/ack");
+      return jsonError("Super Admin access required.", 403);
+    }
+    await ensureAdminSecurityTables(env);
+    await env.ADMIN_DB.prepare(`UPDATE admin_security_alerts SET is_read = 1 WHERE is_read = 0`).run();
+    return jsonOk({ ok: true, unreadCount: 0 });
   }
 
   // 5. Super Admin ONLY: Users, Role Changes, Permissions, Audit Log
   if (path === "/api/admin/users" && method === "GET") {
-    if (user.role !== "super_admin") return jsonError("Super Admin access required.", 403);
+    if (user.role !== "super_admin") {
+      await writeSecurityAlert(env, "high", "idor_probe", user.email, ipHint, "Non-super admin probed /api/admin/users");
+      return jsonError("Super Admin access required.", 403);
+    }
     const bootstrapSet = getBootstrapSuperAdmins(env);
     const adminsRes = await env.ADMIN_DB.prepare(
       `SELECT email, role, display_name, picture_url, is_active, added_by, created_at, last_login_at
@@ -4294,10 +4667,11 @@ async function handleAdminApiRequest(request, env, ctx, reqUrl) {
       await env.ADMIN_DB.prepare(`DELETE FROM admin_folder_permissions WHERE admin_email = ?`).bind(email).run();
     }
 
-    await writeAdminAuditLog(env, user.email, "add_admin", "admin", email, email, {
+    await writeAdminAuditLog(env, user.email, "add_admin", "admin", email, maskEmailAddress(email), {
       role,
       folderCount: role === "admin" ? permissions.length : "all",
     });
+    await writeSecurityAlert(env, "info", "admin_change", user.email, ipHint, `Added/updated ${maskEmailAddress(email)} as ${role}`);
     return jsonOk({ ok: true, email, role });
   }
 
@@ -4426,7 +4800,8 @@ async function handleAdminApiRequest(request, env, ctx, reqUrl) {
     }
 
     await env.ADMIN_DB.prepare(`DELETE FROM admins WHERE email = ?`).bind(targetEmail).run();
-    await writeAdminAuditLog(env, user.email, "remove_admin", "admin", targetEmail, targetEmail);
+    await writeAdminAuditLog(env, user.email, "remove_admin", "admin", targetEmail, maskEmailAddress(targetEmail));
+    await writeSecurityAlert(env, "medium", "admin_change", user.email, ipHint, `Removed admin ${maskEmailAddress(targetEmail)}`);
     return jsonOk({ ok: true, email: targetEmail });
   }
 
@@ -4467,7 +4842,10 @@ async function handleAdminApiRequest(request, env, ctx, reqUrl) {
 
   // Super Admin ONLY: Compact Drive account quota + NOTES DIRECTORY folder size breakdown (30-min Edge cache)
   if (path === "/api/admin/storage" && method === "GET") {
-    if (user.role !== "super_admin") return jsonError("Super Admin access required.", 403);
+    if (user.role !== "super_admin") {
+      await writeSecurityAlert(env, "high", "idor_probe", user.email, ipHint, "Non-super admin probed /api/admin/storage");
+      return jsonError("Super Admin access required.", 403);
+    }
     const bypass = reqUrl.searchParams.get("refresh") === "1";
     const edgeCache = caches.default;
     const cacheKey = new Request(`${reqUrl.origin}/__admin_storage_cache_v1`, { method: "GET" });
@@ -4570,6 +4948,7 @@ async function handleAdminApiRequest(request, env, ctx, reqUrl) {
 
     const ancestorIds = Array.isArray(res.data.ancestorIds) ? res.data.ancestorIds : [];
     if (!hasFolderPermission(user, folderId, ancestorIds, { requireStrictAncestor: false })) {
+      await writeSecurityAlert(env, "high", "idor_probe", user.email, ipHint, `Blocked unauthorized folder access (${maskDriveId(folderId)})`, { folderId: maskDriveId(folderId) });
       return jsonError("You do not have permission to access this folder.", 403);
     }
 
@@ -4759,9 +5138,11 @@ async function handleAdminApiRequest(request, env, ctx, reqUrl) {
       if (dstInspect.error) return jsonError(dstInspect.error, dstInspect.status);
 
       if (!hasFolderPermission(user, itemId, srcInspect.data.ancestorIds, { requireStrictAncestor: true })) {
+        await writeSecurityAlert(env, "high", "idor_probe", user.email, ipHint, `Blocked unauthorized move source (${maskDriveId(itemId)})`, { itemId: maskDriveId(itemId) });
         return jsonError("You can only move folders and files inside your granted main folders.", 403);
       }
       if (!hasFolderPermission(user, targetFolderId, dstInspect.data.ancestorIds, { requireStrictAncestor: false })) {
+        await writeSecurityAlert(env, "high", "idor_probe", user.email, ipHint, `Blocked unauthorized move destination (${maskDriveId(targetFolderId)})`, { targetFolderId: maskDriveId(targetFolderId) });
         return jsonError("You do not have permission to move items into that destination folder.", 403);
       }
     }
