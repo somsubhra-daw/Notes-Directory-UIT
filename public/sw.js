@@ -122,7 +122,9 @@ self.addEventListener("fetch", (event) => {
     url.pathname === "/admin" ||
     url.pathname === "/admin.html" ||
     url.pathname === "/admin.css" ||
-    url.pathname === "/admin.js"
+    url.pathname === "/admin.js" ||
+    url.pathname === "/admin-manifest.webmanifest" ||
+    url.pathname === "/admin-sw.js"
   ) {
     return;
   }

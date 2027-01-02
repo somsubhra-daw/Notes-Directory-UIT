@@ -283,6 +283,33 @@ async function handleWorkerRequest(request, env, ctx) {
       return Response.redirect(`${url.origin}/vegetable`, 302);
     }
 
+    if (path === "/admin-manifest.webmanifest") {
+      const mResp = await env.ASSETS.fetch(request);
+      const mHeaders = new Headers(mResp.headers);
+      mHeaders.set("Content-Type", "application/manifest+json; charset=utf-8");
+      mHeaders.set("Cache-Control", "no-store");
+      mHeaders.set("X-Robots-Tag", "noindex, noarchive, nosnippet, noai, noimageai");
+      return new Response(mResp.body, {
+        status: mResp.status,
+        statusText: mResp.statusText,
+        headers: mHeaders,
+      });
+    }
+
+    if (path === "/admin-sw.js") {
+      const swResp = await env.ASSETS.fetch(request);
+      const swHeaders = new Headers(swResp.headers);
+      swHeaders.set("Content-Type", "application/javascript; charset=utf-8");
+      swHeaders.set("Service-Worker-Allowed", "/vegetable");
+      swHeaders.set("Cache-Control", "no-store");
+      swHeaders.set("X-Robots-Tag", "noindex, noarchive, nosnippet, noai, noimageai");
+      return new Response(swResp.body, {
+        status: swResp.status,
+        statusText: swResp.statusText,
+        headers: swHeaders,
+      });
+    }
+
     if (path === "/vegetable") {
       // Serve public/admin.html strictly at /vegetable with HTTP 200
       let adminResp = await env.ASSETS.fetch(
@@ -3816,6 +3843,22 @@ async function bumpAdminDriveCacheVer(reqUrl, ctx) {
   else await putPromise;
 }
 
+async function readCachedAdminFolder(reqUrl, folderId) {
+  try {
+    const ver = await getAdminDriveCacheVer(reqUrl);
+    const cacheKey = new Request(
+      `${reqUrl.origin}/__admin_drive_cache/${encodeURIComponent(ver)}/${encodeURIComponent(`folder_${folderId}`)}`,
+      { method: "GET" }
+    );
+    const hit = await caches.default.match(cacheKey);
+    if (!hit) return null;
+    const data = await hit.json();
+    return data && data.ok ? data : null;
+  } catch {
+    return null;
+  }
+}
+
 async function fetchAdminDriveCached(env, reqUrl, ctx, cacheTag, payload, { bypass = false } = {}) {
   const edgeCache = caches.default;
   const ver = await getAdminDriveCacheVer(reqUrl);
@@ -4486,12 +4529,16 @@ async function handleAdminApiRequest(request, env, ctx, reqUrl) {
       return jsonError("You do not have permission to access this folder.", 403);
     }
 
-    // Trim breadcrumbs for regular admins so they only see from their granted main folder onward
-    let breadcrumbs = Array.isArray(res.data.breadcrumbs) ? res.data.breadcrumbs : [];
+    // Trim breadcrumbs for regular admins so they only see from their granted main folder onward.
+    // Check isUnorganisedBreadcrumbPath on the FULL untrimmed chain so granted "Recently Uploaded / <DEPT>"
+    // mini-folders keep full organize/Move/Rename/Trash actions!
+    const rawBreadcrumbs = Array.isArray(res.data.breadcrumbs) ? res.data.breadcrumbs : [];
+    const inUnorg = isUnorganisedBreadcrumbPath(rawBreadcrumbs);
+    let breadcrumbs = rawBreadcrumbs;
     if (user.role !== "super_admin") {
       const allowedSet = getPermittedFolderIdSet(user);
-      const startIdx = breadcrumbs.findIndex((c) => allowedSet.has(c.id));
-      if (startIdx >= 0) breadcrumbs = breadcrumbs.slice(startIdx);
+      const startIdx = rawBreadcrumbs.findIndex((c) => allowedSet.has(c.id));
+      if (startIdx >= 0) breadcrumbs = rawBreadcrumbs.slice(startIdx);
     }
 
     const canMutateSelf = hasFolderPermission(user, folderId, ancestorIds, {
@@ -4507,7 +4554,6 @@ async function handleAdminApiRequest(request, env, ctx, reqUrl) {
       foldersWithOwner = rawFolders.map((f) => ({ ...f, owned: true }));
       filesWithOwner = rawFiles.map((f) => ({ ...f, owned: true }));
     } else {
-      const inUnorg = isUnorganisedBreadcrumbPath(breadcrumbs);
       const ownedSet = await getOwnedIdSetForEmail(
         env,
         user.email,
@@ -4543,15 +4589,25 @@ async function handleAdminApiRequest(request, env, ctx, reqUrl) {
       return jsonError("Parent folder ID and folder name are required.", 400);
     }
 
-    // Verify access BEFORE creating the folder
-    const inspect = await callAdminAppsScript(env, {
-      action: "admin_inspect_item",
-      itemId: parentId,
-      itemType: "folder",
-    });
-    if (inspect.error) return jsonError(inspect.error, inspect.status);
-    if (!hasFolderPermission(user, parentId, inspect.data.ancestorIds, { requireStrictAncestor: false })) {
-      return jsonError("You do not have permission to create folders here.", 403);
+    // Super Admin skips redundant pre-flight inspect (AdminCode.gs enforces ROOT_FOLDER_ID containment).
+    // Regular Admin checks cached folder ancestorIds first to cut latency.
+    if (user.role !== "super_admin") {
+      let ancestorIds = null;
+      const cachedParent = await readCachedAdminFolder(reqUrl, parentId);
+      if (cachedParent && Array.isArray(cachedParent.ancestorIds)) {
+        ancestorIds = cachedParent.ancestorIds;
+      } else {
+        const inspect = await callAdminAppsScript(env, {
+          action: "admin_inspect_item",
+          itemId: parentId,
+          itemType: "folder",
+        });
+        if (inspect.error) return jsonError(inspect.error, inspect.status);
+        ancestorIds = inspect.data.ancestorIds;
+      }
+      if (!hasFolderPermission(user, parentId, ancestorIds, { requireStrictAncestor: false })) {
+        return jsonError("You do not have permission to create folders here.", 403);
+      }
     }
 
     const created = await callAdminAppsScript(env, {
@@ -4562,16 +4618,18 @@ async function handleAdminApiRequest(request, env, ctx, reqUrl) {
     });
     if (created.error) return jsonError(created.error, created.status);
 
-    await recordOwnedItem(env, created.data.folder.id, "folder", user.email);
-    await writeAdminAuditLog(
-      env,
-      user.email,
-      "create_folder",
-      "folder",
-      created.data.folder.id,
-      created.data.folder.name,
-      { parentId, description }
-    );
+    await Promise.all([
+      recordOwnedItem(env, created.data.folder.id, "folder", user.email),
+      writeAdminAuditLog(
+        env,
+        user.email,
+        "create_folder",
+        "folder",
+        created.data.folder.id,
+        created.data.folder.name,
+        { parentId, description }
+      ),
+    ]);
     await invalidateAllDirectoryCaches(env, ctx, reqUrl);
     return jsonOk({ ok: true, folder: { ...created.data.folder, owned: true } });
   }
@@ -4642,28 +4700,26 @@ async function handleAdminApiRequest(request, env, ctx, reqUrl) {
       return jsonError("Invalid item or destination folder ID.", 400);
     }
 
-    const [srcInspect, dstInspect] = await Promise.all([
-      callAdminAppsScript(env, { action: "admin_inspect_item", itemId, itemType }),
-      callAdminAppsScript(env, { action: "admin_inspect_item", itemId: targetFolderId, itemType: "folder" }),
-    ]);
-    if (srcInspect.error) return jsonError(srcInspect.error, srcInspect.status);
-    if (dstInspect.error) return jsonError(dstInspect.error, dstInspect.status);
-
+    // Super Admin skips both pre-flight inspect calls (AdminCode.gs enforces root containment & cycle check),
+    // saving 3–6 seconds per move! Regular Admin may move ANY subfolder or file STRICTLY inside their
+    // granted main folders / mini-folders to any other permitted folder (never moving top-level main folders).
     if (user.role !== "super_admin") {
+      const cachedDst = await readCachedAdminFolder(reqUrl, targetFolderId);
+      const [srcInspect, dstInspect] = await Promise.all([
+        callAdminAppsScript(env, { action: "admin_inspect_item", itemId, itemType }),
+        cachedDst && Array.isArray(cachedDst.ancestorIds)
+          ? Promise.resolve({ data: { ancestorIds: cachedDst.ancestorIds } })
+          : callAdminAppsScript(env, { action: "admin_inspect_item", itemId: targetFolderId, itemType: "folder" }),
+      ]);
+      if (srcInspect.error) return jsonError(srcInspect.error, srcInspect.status);
+      if (dstInspect.error) return jsonError(dstInspect.error, dstInspect.status);
+
       if (!hasFolderPermission(user, itemId, srcInspect.data.ancestorIds, { requireStrictAncestor: true })) {
-        return jsonError("You cannot move this item.", 403);
+        return jsonError("You can only move folders and files inside your granted main folders.", 403);
       }
-      const inUnorgFile =
-        srcInspect.data.itemType === "file" && isUnorganisedBreadcrumbPath(srcInspect.data.breadcrumbs);
-      if (!inUnorgFile) {
-        const owned = await isItemOwnedBy(env, itemId, user.email);
-        if (!owned) {
-          return jsonError("You cannot move existing folders or files created by someone else.", 403);
-        }
+      if (!hasFolderPermission(user, targetFolderId, dstInspect.data.ancestorIds, { requireStrictAncestor: false })) {
+        return jsonError("You do not have permission to move items into that destination folder.", 403);
       }
-    }
-    if (!hasFolderPermission(user, targetFolderId, dstInspect.data.ancestorIds, { requireStrictAncestor: false })) {
-      return jsonError("You do not have permission to move items into that destination folder.", 403);
     }
 
     const res = await callAdminAppsScript(env, {
@@ -4747,14 +4803,25 @@ async function handleAdminApiRequest(request, env, ctx, reqUrl) {
       return jsonError("Compressed file must be between 1 byte and 10 MB.", 413);
     }
 
-    const inspect = await callAdminAppsScript(env, {
-      action: "admin_inspect_item",
-      itemId: folderId,
-      itemType: "folder",
-    });
-    if (inspect.error) return jsonError(inspect.error, inspect.status);
-    if (!hasFolderPermission(user, folderId, inspect.data.ancestorIds, { requireStrictAncestor: false })) {
-      return jsonError("You do not have permission to upload into this folder.", 403);
+    // Super Admin skips redundant pre-flight inspect (AdminCode.gs validates ROOT_FOLDER_ID containment).
+    // Regular Admin reads cached folder ancestorIds first before falling back to Apps Script.
+    if (user.role !== "super_admin") {
+      let ancestorIds = null;
+      const cachedFolder = await readCachedAdminFolder(reqUrl, folderId);
+      if (cachedFolder && Array.isArray(cachedFolder.ancestorIds)) {
+        ancestorIds = cachedFolder.ancestorIds;
+      } else {
+        const inspect = await callAdminAppsScript(env, {
+          action: "admin_inspect_item",
+          itemId: folderId,
+          itemType: "folder",
+        });
+        if (inspect.error) return jsonError(inspect.error, inspect.status);
+        ancestorIds = inspect.data.ancestorIds;
+      }
+      if (!hasFolderPermission(user, folderId, ancestorIds, { requireStrictAncestor: false })) {
+        return jsonError("You do not have permission to upload into this folder.", 403);
+      }
     }
 
     const ext = extMatch[1].toLowerCase();
@@ -4815,12 +4882,14 @@ async function handleAdminApiRequest(request, env, ctx, reqUrl) {
       return jsonError("You do not have permission for this folder.", 403);
     }
 
-    await recordOwnedItem(env, fileId, "file", user.email);
-    await writeAdminAuditLog(env, user.email, "upload_file", "file", fileId, res.data.file.name, {
-      folderId,
-      folderName: res.data.folderName,
-      size: res.data.file.size,
-    });
+    await Promise.all([
+      recordOwnedItem(env, fileId, "file", user.email),
+      writeAdminAuditLog(env, user.email, "upload_file", "file", fileId, res.data.file.name, {
+        folderId,
+        folderName: res.data.folderName,
+        size: res.data.file.size,
+      }),
+    ]);
     await invalidateAllDirectoryCaches(env, ctx, reqUrl);
     return jsonOk({ ok: true, file: { ...res.data.file, owned: true } });
   }

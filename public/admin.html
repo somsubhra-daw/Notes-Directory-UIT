@@ -13,8 +13,23 @@
   <meta name="robots" content="noindex, noarchive, nosnippet, noai, noimageai" />
   <meta name="color-scheme" content="dark light" />
   <meta name="theme-color" content="#0B0B0B" />
-  <title>Admin Console — UIT BU Notes Directory</title>
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-title" content="UIT Admin" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <title>UIT BU Notes — Computer Science &amp; Engineering Department</title>
+  <link rel="manifest" href="admin-manifest.webmanifest" />
+  <link rel="canonical" href="https://notes-directory-uit.somsubhradaw.workers.dev/" />
+  <meta property="og:type" content="website" />
+  <meta property="og:title" content="UIT BU Notes &amp; PYQs Directory" />
+  <meta property="og:description" content="Notes, previous year question papers (PYQs), and AI study tools for University Institute of Technology, Burdwan University." />
+  <meta property="og:url" content="https://notes-directory-uit.somsubhradaw.workers.dev/" />
+  <meta property="og:image" content="https://notes-directory-uit.somsubhradaw.workers.dev/og-preview.png" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:title" content="UIT BU Notes &amp; PYQs Directory" />
+  <meta name="twitter:description" content="Notes, previous year question papers (PYQs), and AI study tools for University Institute of Technology, Burdwan University." />
+  <meta name="twitter:image" content="https://notes-directory-uit.somsubhradaw.workers.dev/og-preview.png" />
   <link rel="icon" type="image/png" href="Logo_of_UIT.png" />
+  <link rel="apple-touch-icon" href="icon-192.png" />
   <link rel="stylesheet" href="styles.css" />
   <link rel="stylesheet" href="admin.css" />
   <script src="https://accounts.google.com/gsi/client" async defer></script>
@@ -350,6 +365,50 @@
       <div class="admin-modal-foot">
         <button type="button" class="admin-btn admin-btn-outline" data-close-modal="trashModal">Cancel</button>
         <button type="button" id="trashConfirmBtn" class="admin-btn admin-btn-danger">Move to Trash</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: Multi-File Pre-Upload Review & Editor -->
+  <div id="uploadReviewModal" class="admin-modal-backdrop" hidden>
+    <div class="admin-modal admin-review-modal" role="dialog" aria-modal="true" aria-labelledby="uploadReviewTitle">
+      <div class="admin-modal-head">
+        <h2 id="uploadReviewTitle" class="admin-modal-title">Review &amp; Upload Files</h2>
+        <button type="button" class="admin-btn admin-btn-ghost admin-btn-sm" id="uploadReviewCloseBtn">Close</button>
+      </div>
+      <div class="admin-review-toolbar">
+        <span id="uploadReviewTargetLabel" class="admin-tag-pill is-crimson">Folder</span>
+        <button type="button" id="uploadReviewAddMoreBtn" class="admin-btn admin-btn-outline admin-btn-sm">+ Add more</button>
+      </div>
+      <p class="admin-card-sub admin-review-hint">Rename each file and optionally set a document date (appended as _YYYY-MM-DD). Auto-compression targets ≤ 1 MB (max 10 MB).</p>
+      <div id="uploadReviewList" class="admin-review-list"></div>
+      <div class="admin-modal-foot">
+        <button type="button" class="admin-btn admin-btn-outline" id="uploadReviewCancelBtn">Cancel</button>
+        <button type="button" id="uploadReviewStartBtn" class="admin-btn admin-btn-primary">Upload Files</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: Separate Admin Console PWA Install Prompt -->
+  <div id="adminInstallModal" class="admin-modal-backdrop" hidden>
+    <div class="admin-modal admin-modal-sm admin-install-modal" role="dialog" aria-modal="true" aria-labelledby="adminInstallTitle">
+      <div class="admin-modal-head">
+        <h2 id="adminInstallTitle" class="admin-modal-title">Install UIT Admin App</h2>
+        <button type="button" class="admin-btn admin-btn-ghost admin-btn-sm" id="adminInstallCloseBtn" aria-label="Close install prompt">Close</button>
+      </div>
+      <div class="admin-install-hero">
+        <span class="admin-logo-wrap admin-install-logo">
+          <img src="Logo_of_UIT.png" alt="UIT Admin Console Logo" class="logo-img" />
+        </span>
+        <div class="admin-install-copy">
+          <p class="admin-install-notice">Admins are requested to install this app for easy access.</p>
+          <p class="admin-install-sub">Installs separately from the public Notes Directory and opens straight into your Admin Console.</p>
+        </div>
+      </div>
+      <div id="adminInstallFallbackBox" class="admin-alert admin-alert-info" hidden></div>
+      <div class="admin-modal-foot">
+        <button type="button" id="adminInstallDismissBtn" class="admin-btn admin-btn-outline">Not now</button>
+        <button type="button" id="adminInstallBtn" class="admin-btn admin-btn-primary">Install App</button>
       </div>
     </div>
   </div>

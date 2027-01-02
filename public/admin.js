@@ -12,6 +12,22 @@
   const HARD_MAX_UPLOAD_BYTES = 10 * 1024 * 1024; // 10 MB hard cap after quality-retained compression
   const MAX_RAW_SELECT_BYTES = 50 * 1024 * 1024; // Accept raw inputs up to 50 MB for auto-compression
   const MAX_BATCH_FILES = 10;
+  const UPLOAD_CONCURRENCY = 3;
+  const MOVE_CONCURRENCY = 4;
+
+  const ADMIN_INSTALLED_KEY = "uit_admin_pwa_installed";
+  const ADMIN_INSTALL_DISMISSED_SESSION_KEY = "uit_admin_install_dismissed";
+  const INITIAL_FOLDER_PARAM = (() => {
+    try {
+      return new URL(window.location.href).searchParams.get("folder") || null;
+    } catch {
+      return null;
+    }
+  })();
+
+  let deferredInstallPrompt = null;
+  let adminUrlMasked = false;
+  let pendingUploadSeq = 0;
 
   const PDFJS_URL = "https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.min.js";
   const PDFJS_WORKER_URL = "https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.worker.min.js";
@@ -47,6 +63,7 @@
     trashTargets: null, // array for multi-select batch delete
     selectedFileIds: new Set(),
     selectMode: false,
+    pendingUploads: [], // [{ id, file, baseName, ext, noteDate }]
   };
 
   /* ---------- DOM Helpers ---------- */
@@ -145,7 +162,11 @@
 
   document.querySelectorAll(".admin-modal-backdrop").forEach((backdrop) => {
     backdrop.addEventListener("click", (e) => {
-      if (e.target === backdrop) backdrop.hidden = true;
+      if (e.target === backdrop) {
+        if (backdrop.id === "adminInstallModal") dismissAdminInstallForSession();
+        else if (backdrop.id === "uploadReviewModal") closeUploadReviewModal();
+        else backdrop.hidden = true;
+      }
     });
   });
 
@@ -154,7 +175,9 @@
       let closedModal = false;
       document.querySelectorAll(".admin-modal-backdrop").forEach((b) => {
         if (!b.hidden) {
-          b.hidden = true;
+          if (b.id === "adminInstallModal") dismissAdminInstallForSession();
+          else if (b.id === "uploadReviewModal") closeUploadReviewModal();
+          else b.hidden = true;
           closedModal = true;
         }
       });
@@ -300,7 +323,7 @@
     el("auditTabBtn").hidden = !isSuper;
     switchTab("drive");
 
-    const initialFolder = new URL(window.location.href).searchParams.get("folder");
+    const initialFolder = INITIAL_FOLDER_PARAM;
     if (initialFolder) {
       pushFolderHistory(initialFolder, { replace: true });
       await openFolder(initialFolder, { fromPopstate: true });
@@ -309,6 +332,7 @@
       pushFolderHistory(null, { replace: true });
       await loadRootFolders({ fromPopstate: true });
     }
+    maybeShowAdminInstallPrompt();
   }
 
   el("adminLogoutBtn").addEventListener("click", async () => {
@@ -363,22 +387,146 @@
   const inFlightFolders = new Map(); // key -> Promise
   let navSeq = 0;
 
+  /* ---------- URL Masking (Copy/Share URL shares the general website "/") ---------- */
+  function maskAdminUrlToRoot(histState) {
+    try {
+      const nextState = histState !== undefined ? histState : window.history.state || { uitAdminFolder: state.currentFolderId || null };
+      if (window.location.pathname !== "/" || window.location.search || window.location.hash) {
+        window.history.replaceState(nextState, "", "/");
+      }
+      adminUrlMasked = true;
+    } catch {
+      // Ignore restricted history edge cases
+    }
+  }
+
   function pushFolderHistory(folderId, { replace = false } = {}) {
     try {
-      const nextUrl = new URL(window.location.href);
-      if (folderId) nextUrl.searchParams.set("folder", folderId);
-      else nextUrl.searchParams.delete("folder");
       const histState = { uitAdminFolder: folderId || null };
+      // Keep the visible URL strictly masked as "/" once masking starts (or after replace/push)
+      const maskedPath = adminUrlMasked ? "/" : window.location.pathname + window.location.search;
       if (replace) {
-        window.history.replaceState(histState, "", nextUrl.toString());
+        window.history.replaceState(histState, "", maskedPath);
       } else {
         const curId = (window.history.state && window.history.state.uitAdminFolder) || null;
         if (curId !== (folderId || null)) {
-          window.history.pushState(histState, "", nextUrl.toString());
+          window.history.pushState(histState, "", maskedPath);
         }
       }
     } catch {
       // Ignore restricted history edge cases
+    }
+  }
+
+  /* ---------- Separate Admin Console PWA Install Popup ---------- */
+  function isAdminAppInstalled() {
+    try {
+      if (window.matchMedia && window.matchMedia("(display-mode: standalone)").matches) return true;
+      if (window.navigator && window.navigator.standalone === true) return true;
+      if (localStorage.getItem(ADMIN_INSTALLED_KEY) === "1") return true;
+    } catch {
+      // Ignore storage restrictions
+    }
+    return false;
+  }
+
+  function isAdminInstallDismissedThisSession() {
+    try {
+      return sessionStorage.getItem(ADMIN_INSTALL_DISMISSED_SESSION_KEY) === "1";
+    } catch {
+      return false;
+    }
+  }
+
+  function dismissAdminInstallForSession() {
+    try {
+      sessionStorage.setItem(ADMIN_INSTALL_DISMISSED_SESSION_KEY, "1");
+    } catch {
+      // Ignore
+    }
+    closeModal("adminInstallModal");
+  }
+
+  function maybeShowAdminInstallPrompt() {
+    if (isAdminAppInstalled() || isAdminInstallDismissedThisSession()) return;
+    const modal = el("adminInstallModal");
+    if (!modal || !modal.hidden) return;
+    const fallback = el("adminInstallFallbackBox");
+    if (fallback) fallback.hidden = true;
+    openModal("adminInstallModal");
+  }
+
+  function initAdminPwaAndMasking() {
+    if ("serviceWorker" in navigator) {
+      navigator.serviceWorker
+        .register("/admin-sw.js", { scope: "/vegetable" })
+        .catch(() => {});
+    }
+
+    window.addEventListener("beforeinstallprompt", (e) => {
+      e.preventDefault();
+      deferredInstallPrompt = e;
+      // Now that Chromium captured the /vegetable install prompt, mask visible URL to "/"
+      maskAdminUrlToRoot();
+      maybeShowAdminInstallPrompt();
+    });
+
+    window.addEventListener("appinstalled", () => {
+      deferredInstallPrompt = null;
+      try {
+        localStorage.setItem(ADMIN_INSTALLED_KEY, "1");
+      } catch {
+        // Ignore
+      }
+      closeModal("adminInstallModal");
+      showToast("UIT Admin Console installed!");
+    });
+
+    // Fallback: mask visible URL to "/" shortly after load on browsers that don't fire beforeinstallprompt
+    setTimeout(() => {
+      if (!adminUrlMasked) maskAdminUrlToRoot();
+    }, 1500);
+
+    const dismissBtn = el("adminInstallDismissBtn");
+    const closeBtn = el("adminInstallCloseBtn");
+    const installBtn = el("adminInstallBtn");
+    if (dismissBtn) dismissBtn.addEventListener("click", dismissAdminInstallForSession);
+    if (closeBtn) closeBtn.addEventListener("click", dismissAdminInstallForSession);
+    if (installBtn) {
+      installBtn.addEventListener("click", async () => {
+        if (deferredInstallPrompt) {
+          installBtn.disabled = true;
+          try {
+            deferredInstallPrompt.prompt();
+            const choice = await deferredInstallPrompt.userChoice;
+            if (choice && choice.outcome === "accepted") {
+              try {
+                localStorage.setItem(ADMIN_INSTALLED_KEY, "1");
+              } catch {
+                // Ignore
+              }
+              closeModal("adminInstallModal");
+            } else {
+              dismissAdminInstallForSession();
+            }
+          } catch {
+            dismissAdminInstallForSession();
+          } finally {
+            deferredInstallPrompt = null;
+            installBtn.disabled = false;
+          }
+          return;
+        }
+        // Manual fallback instructions for iOS Safari or browsers without native prompt trigger
+        const fallback = el("adminInstallFallbackBox");
+        if (fallback) {
+          const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent || "");
+          fallback.textContent = isIOS
+            ? "On iPhone/iPad Safari: tap Share → Add to Home Screen while on the Admin Console."
+            : "Open your browser menu (⋮) and choose 'Install app' or 'Add to Home screen' to install UIT Admin separately.";
+          fallback.hidden = false;
+        }
+      });
     }
   }
 
@@ -406,11 +554,10 @@
       clearFileSelection();
       return;
     }
-    const qsFolder = new URL(window.location.href).searchParams.get("folder");
     const targetFolderId =
       event.state && "uitAdminFolder" in event.state
         ? event.state.uitAdminFolder
-        : qsFolder || null;
+        : null;
     if (targetFolderId) {
       openFolder(targetFolderId, { fromPopstate: true });
     } else {
@@ -676,7 +823,7 @@
       window.history.pushState(
         { uitAdminFolder: state.currentFolderId || null, uitAdminModal: "previewModal" },
         "",
-        window.location.href
+        adminUrlMasked ? "/" : window.location.pathname + window.location.search
       );
     } catch {
       // Ignore
@@ -790,34 +937,41 @@
         if (meta.childNodes.length > 0) info.appendChild(meta);
         card.appendChild(info);
 
-        // Super Admins can edit/move/remove anything; regular Admins can ONLY edit/move/remove
-        // subfolders they themselves created (never existing folders created by someone else!).
+        // Move is available on EVERY subfolder inside granted main folders (never on top-level main folders).
+        // Edit and Trash remain restricted to Super Admins or subfolders created by this admin.
+        const canMoveThisFolder = isSuper || state.currentFolderId !== null;
         const canManageThisFolder = isSuper || (state.currentFolderId !== null && Boolean(folder.owned));
-        if (canManageThisFolder) {
+        if (canMoveThisFolder || canManageThisFolder) {
           const actions = node("div", "admin-item-actions");
-          const renameBtn = node("button", "admin-btn admin-btn-ghost admin-btn-sm", "Edit");
-          renameBtn.type = "button";
-          renameBtn.addEventListener("click", (e) => {
-            e.stopPropagation();
-            openRenameModal("folder", folder);
-          });
-          actions.appendChild(renameBtn);
+          if (canManageThisFolder) {
+            const renameBtn = node("button", "admin-btn admin-btn-ghost admin-btn-sm", "Edit");
+            renameBtn.type = "button";
+            renameBtn.addEventListener("click", (e) => {
+              e.stopPropagation();
+              openRenameModal("folder", folder);
+            });
+            actions.appendChild(renameBtn);
+          }
 
-          const moveBtn = node("button", "admin-btn admin-btn-ghost admin-btn-sm", "Move");
-          moveBtn.type = "button";
-          moveBtn.addEventListener("click", (e) => {
-            e.stopPropagation();
-            openMoveModal("folder", folder);
-          });
-          actions.appendChild(moveBtn);
+          if (canMoveThisFolder) {
+            const moveBtn = node("button", "admin-btn admin-btn-ghost admin-btn-sm", "Move");
+            moveBtn.type = "button";
+            moveBtn.addEventListener("click", (e) => {
+              e.stopPropagation();
+              openMoveModal("folder", folder);
+            });
+            actions.appendChild(moveBtn);
+          }
 
-          const delBtn = node("button", "admin-btn admin-btn-ghost admin-btn-sm", "Trash");
-          delBtn.type = "button";
-          delBtn.addEventListener("click", (e) => {
-            e.stopPropagation();
-            openTrashModal("folder", folder);
-          });
-          actions.appendChild(delBtn);
+          if (canManageThisFolder) {
+            const delBtn = node("button", "admin-btn admin-btn-ghost admin-btn-sm", "Trash");
+            delBtn.type = "button";
+            delBtn.addEventListener("click", (e) => {
+              e.stopPropagation();
+              openTrashModal("folder", folder);
+            });
+            actions.appendChild(delBtn);
+          }
           card.appendChild(actions);
         }
         fGrid.appendChild(card);
@@ -864,10 +1018,6 @@
           holdTimer = setTimeout(() => {
             holdTimer = null;
             suppressClick = true;
-            if (!canManageThisFile) {
-              showToast("You can only edit, move, or delete files you added.", true);
-              return;
-            }
             if (navigator.vibrate) {
               try { navigator.vibrate(18); } catch {}
             }
@@ -887,7 +1037,7 @@
         row.addEventListener("pointercancel", clearHold);
         row.addEventListener("pointerleave", clearHold);
         row.addEventListener("contextmenu", (e) => {
-          if (canManageThisFile && !e.target.closest("a")) {
+          if (!e.target.closest("a")) {
             e.preventDefault();
           }
         });
@@ -901,10 +1051,6 @@
             return;
           }
           if (state.selectMode) {
-            if (!canManageThisFile) {
-              showToast("You can only select files you added.", true);
-              return;
-            }
             if (state.selectedFileIds.has(file.id)) state.selectedFileIds.delete(file.id);
             else state.selectedFileIds.add(file.id);
             if (state.selectedFileIds.size === 0) state.selectMode = false;
@@ -915,7 +1061,7 @@
           openFilePreview(file);
         });
 
-        if (state.selectMode && canManageThisFile) {
+        if (state.selectMode) {
           main.appendChild(node("span", "admin-file-check", isSelected ? "✓" : ""));
         }
 
@@ -947,12 +1093,15 @@
             renameBtn.type = "button";
             renameBtn.addEventListener("click", () => openRenameModal("file", file));
             actions.appendChild(renameBtn);
+          }
 
-            const moveBtn = node("button", "admin-btn admin-btn-ghost admin-btn-sm", "Move");
-            moveBtn.type = "button";
-            moveBtn.addEventListener("click", () => openMoveModal("file", file));
-            actions.appendChild(moveBtn);
+          // Move is available for EVERY file inside granted main folders (organizing between permitted folders).
+          const moveBtn = node("button", "admin-btn admin-btn-ghost admin-btn-sm", "Move");
+          moveBtn.type = "button";
+          moveBtn.addEventListener("click", () => openMoveModal("file", file));
+          actions.appendChild(moveBtn);
 
+          if (canManageThisFile) {
             const delBtn = node("button", "admin-btn admin-btn-ghost admin-btn-sm", "Trash");
             delBtn.type = "button";
             delBtn.addEventListener("click", () => openTrashModal("file", file));
@@ -987,22 +1136,28 @@
       bar.hidden = true;
       return;
     }
+    const items = getSelectedFileObjects();
+    const isSuperUser = state.user && state.user.role === "super_admin";
+    const canManageAll = isSuperUser || items.every((f) => Boolean(f.owned));
     bar.hidden = false;
     el("selectionCountText").textContent = `${count} selected`;
-    el("selRenameBtn").hidden = count !== 1;
-    const isSuperUser = state.user && state.user.role === "super_admin";
-    const selectableCount = (state.files || []).filter((f) => isSuperUser || Boolean(f.owned)).length;
+    el("selRenameBtn").hidden = count !== 1 || !canManageAll;
+    el("selDeleteBtn").hidden = !canManageAll;
+    const selectableCount = (state.files || []).length;
     el("selSelectAllBtn").textContent = count >= selectableCount && selectableCount > 0 ? "None" : "All";
   }
 
   function openFileActionsPopup() {
     const items = getSelectedFileObjects();
     if (items.length === 0) return;
+    const isSuperUser = state.user && state.user.role === "super_admin";
+    const canManageAll = isSuperUser || items.every((f) => Boolean(f.owned));
     el("fileActionsTitle").textContent =
       items.length === 1 ? "File Actions" : `${items.length} Files Selected`;
     el("fileActionsSub").textContent =
       items.length === 1 ? items[0].name : `Choose an action for ${items.length} selected files.`;
-    el("sheetRenameBtn").hidden = items.length !== 1;
+    el("sheetRenameBtn").hidden = items.length !== 1 || !canManageAll;
+    el("sheetDeleteBtn").hidden = !canManageAll;
     openModal("fileActionsModal");
   }
 
@@ -1050,8 +1205,7 @@
   el("selDeleteBtn").addEventListener("click", startBatchDeleteSelected);
   el("selCancelBtn").addEventListener("click", clearFileSelection);
   el("selSelectAllBtn").addEventListener("click", () => {
-    const isSuperUser = state.user && state.user.role === "super_admin";
-    const selectable = (state.files || []).filter((f) => isSuperUser || Boolean(f.owned));
+    const selectable = state.files || [];
     const allSelected = selectable.length > 0 && selectable.every((f) => state.selectedFileIds.has(f.id));
     if (allSelected) {
       state.selectedFileIds.clear();
@@ -1332,23 +1486,29 @@
   async function loadMoveFolder(folderId) {
     const list = el("moveFolderList");
     list.replaceChildren(node("div", "admin-empty", "Loading…"));
+    const movingFolderIds = new Set(
+      (state.moveTargets && state.moveTargets.length > 0
+        ? state.moveTargets
+        : state.moveTarget
+          ? [state.moveTarget]
+          : []
+      )
+        .filter((t) => t && t.itemType === "folder")
+        .map((t) => t.id)
+    );
     try {
       if (!folderId) {
         const cached = readFolderCache(ROOT_CACHE_KEY);
         const data = cached ? cached.data : await fetchFolderCached(null);
         state.moveCurrentId = state.user.role === "super_admin" ? data.rootId : null;
         state.moveBreadcrumbs = [{ id: null, name: data.rootName || "Root" }];
-        state.moveFolders = (data.folders || []).filter(
-          (f) => !(state.moveTarget && state.moveTarget.itemType === "folder" && f.id === state.moveTarget.id)
-        );
+        state.moveFolders = (data.folders || []).filter((f) => !movingFolderIds.has(f.id));
       } else {
         const cached = readFolderCache(folderId);
         const data = cached ? cached.data : await fetchFolderCached(folderId);
         state.moveCurrentId = folderId;
         state.moveBreadcrumbs = [{ id: null, name: "Start" }, ...(data.breadcrumbs || [])];
-        state.moveFolders = (data.folders || []).filter(
-          (f) => !(state.moveTarget && state.moveTarget.itemType === "folder" && f.id === state.moveTarget.id)
-        );
+        state.moveFolders = (data.folders || []).filter((f) => !movingFolderIds.has(f.id));
       }
       renderMovePicker();
     } catch (err) {
@@ -1379,33 +1539,73 @@
         list.appendChild(b);
       });
     }
-    el("moveConfirmBtn").disabled = !state.moveCurrentId;
+    const confirmBtn = el("moveConfirmBtn");
+    const isSameFolder = Boolean(
+      state.moveCurrentId && state.currentFolderId && state.moveCurrentId === state.currentFolderId
+    );
+    confirmBtn.disabled = !state.moveCurrentId || isSameFolder;
+    confirmBtn.textContent = isSameFolder ? "Already Here" : "Move Here";
+  }
+
+  async function runWithConcurrency(items, limit, workerFn) {
+    const results = new Array(items.length);
+    let nextIdx = 0;
+    const runners = [];
+    const n = Math.min(Math.max(1, limit), items.length);
+    for (let i = 0; i < n; i++) {
+      runners.push(
+        (async () => {
+          while (nextIdx < items.length) {
+            const cur = nextIdx++;
+            try {
+              results[cur] = { status: "fulfilled", value: await workerFn(items[cur], cur) };
+            } catch (reason) {
+              results[cur] = { status: "rejected", reason };
+            }
+          }
+        })()
+      );
+    }
+    await Promise.all(runners);
+    return results;
   }
 
   el("moveConfirmBtn").addEventListener("click", async () => {
     const batch = state.moveTargets && state.moveTargets.length > 0 ? state.moveTargets : state.moveTarget ? [state.moveTarget] : [];
-    if (batch.length === 0 || !state.moveCurrentId) return;
+    const destId = state.moveCurrentId;
+    if (batch.length === 0 || !destId) return;
     const btn = el("moveConfirmBtn");
     btn.disabled = true;
+    btn.textContent = batch.length > 1 ? `Moving ${batch.length}…` : "Moving…";
     try {
-      const results = await Promise.allSettled(
-        batch.map((t) =>
-          api("/api/admin/items/move", {
-            method: "POST",
-            body: {
-              itemId: t.id,
-              itemType: t.itemType,
-              targetFolderId: state.moveCurrentId,
-            },
-          })
-        )
+      const results = await runWithConcurrency(batch, MOVE_CONCURRENCY, (t) =>
+        api("/api/admin/items/move", {
+          method: "POST",
+          body: {
+            itemId: t.id,
+            itemType: t.itemType,
+            targetFolderId: destId,
+          },
+        })
       );
-      const okCount = results.filter((r) => r.status === "fulfilled").length;
-      const failErr = results.find((r) => r.status === "rejected");
+      const movedIds = new Set();
+      results.forEach((r, idx) => {
+        if (r && r.status === "fulfilled") movedIds.add(batch[idx].id);
+      });
+      const okCount = movedIds.size;
+      const failErr = results.find((r) => r && r.status === "rejected");
       closeModal("moveModal");
       state.selectedFileIds.clear();
       state.selectMode = false;
       renderSelectionBar();
+
+      // Optimistic removal so moving feels instantaneous!
+      if (okCount > 0) {
+        state.files = (state.files || []).filter((f) => !movedIds.has(f.id));
+        state.folders = (state.folders || []).filter((f) => !movedIds.has(f.id));
+        renderDriveView();
+      }
+
       if (okCount === batch.length) {
         showToast(batch.length === 1 ? `Moved "${batch[0].name}".` : `Moved ${okCount} files.`);
       } else {
@@ -1415,22 +1615,196 @@
         );
       }
       invalidateFolderCache();
-      if (state.currentFolderId) await openFolder(state.currentFolderId, { force: true });
-      else await loadRootFolders({ force: true });
+      if (state.currentFolderId) {
+        fetchFolderCached(state.currentFolderId, { force: true })
+          .then((fresh) => {
+            if (state.currentFolderId) applyFolderData(state.currentFolderId, fresh);
+          })
+          .catch(() => {});
+      } else {
+        fetchFolderCached(null, { force: true })
+          .then((fresh) => {
+            if (state.currentFolderId === null) applyRootData(fresh);
+          })
+          .catch(() => {});
+      }
     } catch (err) {
       showToast(err.message || "Move failed.", true);
     } finally {
       btn.disabled = false;
+      btn.textContent = "Move Here";
       state.moveTarget = null;
       state.moveTargets = null;
     }
   });
 
-  /* ---------- Direct Auto-Compressed Upload (+ Box) ---------- */
+  /* ---------- Direct Auto-Compressed Upload (+ Box → Multi-File Review & Editor Screen) ---------- */
+  function splitNameAndExt(fileName) {
+    const s = String(fileName || "file").trim();
+    const m = s.match(/^(.*)\.([a-z0-9]+)$/i);
+    if (m && m[1]) return { baseName: m[1], ext: m[2].toLowerCase() };
+    return { baseName: s || "file", ext: "" };
+  }
+
+  function sanitizeBaseNameClient(raw) {
+    return String(raw || "")
+      .replace(/[\\/:*?"<>|]/g, " ")
+      .replace(/\s+/g, " ")
+      .trim()
+      .slice(0, 120);
+  }
+
+  function closeUploadReviewModal() {
+    state.pendingUploads = [];
+    closeModal("uploadReviewModal");
+  }
+
+  function openUploadReview(rawFiles) {
+    if (!state.currentFolderId) {
+      showToast("Open a folder first before uploading.", true);
+      return;
+    }
+    const remaining = MAX_BATCH_FILES - state.pendingUploads.length;
+    if (remaining <= 0) {
+      showToast(`Maximum ${MAX_BATCH_FILES} files per upload batch.`, true);
+      return;
+    }
+
+    let skippedOversize = 0;
+    const accepted = [];
+    for (const f of rawFiles) {
+      if (!f || f.size <= 0 || f.size > MAX_RAW_SELECT_BYTES) {
+        skippedOversize += 1;
+        continue;
+      }
+      if (accepted.length >= remaining) break;
+      const { baseName, ext } = splitNameAndExt(f.name);
+      accepted.push({
+        id: ++pendingUploadSeq,
+        file: f,
+        baseName,
+        ext,
+        noteDate: "",
+      });
+    }
+
+    if (skippedOversize > 0) {
+      showToast(`Skipped ${skippedOversize} file(s) over 50 MB raw limit.`, true);
+    }
+    if (rawFiles.length - skippedOversize > remaining) {
+      showToast(`Max ${MAX_BATCH_FILES} files per batch — added first ${remaining}.`, false);
+    }
+    if (accepted.length === 0) return;
+
+    state.pendingUploads.push(...accepted);
+    renderUploadReviewList();
+    openModal("uploadReviewModal");
+  }
+
+  function renderUploadReviewList() {
+    const listEl = el("uploadReviewList");
+    const targetLabel = el("uploadReviewTargetLabel");
+    const startBtn = el("uploadReviewStartBtn");
+    const addMoreBtn = el("uploadReviewAddMoreBtn");
+
+    const curCrumb = state.breadcrumbs[state.breadcrumbs.length - 1];
+    if (targetLabel) targetLabel.textContent = curCrumb ? `Into: ${curCrumb.name}` : "Current Folder";
+    if (addMoreBtn) addMoreBtn.disabled = state.pendingUploads.length >= MAX_BATCH_FILES;
+
+    listEl.replaceChildren();
+    if (state.pendingUploads.length === 0) {
+      closeUploadReviewModal();
+      return;
+    }
+
+    state.pendingUploads.forEach((entry) => {
+      const row = node("div", "admin-review-row");
+
+      const top = node("div", "admin-review-row-top");
+      const sizeText = `${formatBytes(entry.file.size)} · ${
+        entry.file.size <= TARGET_COMPRESS_BYTES ? "≤ 1 MB (optimal)" : "Auto-compress → ≤ 1 MB"
+      }`;
+      top.appendChild(node("span", "admin-review-meta", sizeText));
+
+      const removeBtn = node("button", "admin-review-remove-btn", "×");
+      removeBtn.type = "button";
+      removeBtn.setAttribute("aria-label", `Remove ${entry.file.name}`);
+      removeBtn.addEventListener("click", () => {
+        state.pendingUploads = state.pendingUploads.filter((x) => x.id !== entry.id);
+        renderUploadReviewList();
+      });
+      top.appendChild(removeBtn);
+      row.appendChild(top);
+
+      const controls = node("div", "admin-review-controls");
+
+      const nameGroup = node("div", "admin-review-name-group");
+      const nameInput = document.createElement("input");
+      nameInput.type = "text";
+      nameInput.className = "admin-input admin-review-name-input";
+      nameInput.value = entry.baseName;
+      nameInput.maxLength = 120;
+      nameInput.placeholder = "File name";
+      nameInput.setAttribute("aria-label", `File name for ${entry.file.name}`);
+      nameInput.addEventListener("input", () => {
+        entry.baseName = nameInput.value;
+      });
+      nameGroup.appendChild(nameInput);
+      nameGroup.appendChild(node("span", "admin-review-ext", entry.ext ? `.${entry.ext}` : "FILE"));
+      controls.appendChild(nameGroup);
+
+      const dateLabel = node("label", "admin-review-date-label", "Date (optional)");
+      const dateInput = document.createElement("input");
+      dateInput.type = "date";
+      dateInput.className = "admin-input admin-review-date-input";
+      dateInput.value = entry.noteDate;
+      dateInput.setAttribute("aria-label", `Document date for ${entry.file.name}`);
+      dateInput.addEventListener("change", () => {
+        entry.noteDate = dateInput.value || "";
+      });
+      dateLabel.appendChild(dateInput);
+      controls.appendChild(dateLabel);
+
+      row.appendChild(controls);
+      listEl.appendChild(row);
+    });
+
+    const n = state.pendingUploads.length;
+    startBtn.textContent = `Upload ${n} File${n === 1 ? "" : "s"}`;
+    startBtn.disabled = n === 0;
+  }
+
+  el("uploadReviewCloseBtn").addEventListener("click", closeUploadReviewModal);
+  el("uploadReviewCancelBtn").addEventListener("click", closeUploadReviewModal);
+  el("uploadReviewAddMoreBtn").addEventListener("click", () => {
+    el("adminFileInput").click();
+  });
+  el("uploadReviewStartBtn").addEventListener("click", () => {
+    if (state.pendingUploads.length === 0) return;
+    const prepared = state.pendingUploads.map((entry) => {
+      let base = sanitizeBaseNameClient(entry.baseName) || sanitizeBaseNameClient(splitNameAndExt(entry.file.name).baseName) || "note";
+      const dateVal = String(entry.noteDate || "").trim();
+      if (/^\d{4}-\d{2}-\d{2}$/.test(dateVal) && !base.endsWith(dateVal)) {
+        base = `${base}_${dateVal}`;
+      }
+      const finalName = entry.ext ? `${base}.${entry.ext}` : base;
+      const renamedFile =
+        finalName === entry.file.name
+          ? entry.file
+          : new File([entry.file], finalName, {
+              type: entry.file.type || "application/octet-stream",
+              lastModified: entry.file.lastModified || Date.now(),
+            });
+      return renamedFile;
+    });
+    closeUploadReviewModal();
+    queueAdminUploads(prepared);
+  });
+
   el("adminFileInput").addEventListener("change", (e) => {
     const files = Array.from(e.target.files || []);
     e.target.value = "";
-    if (files.length > 0) queueAdminUploads(files);
+    if (files.length > 0) openUploadReview(files);
   });
 
   const dropZone = el("adminDropZone");
@@ -1458,7 +1832,7 @@
   });
   dropZone.addEventListener("drop", (e) => {
     const files = Array.from((e.dataTransfer && e.dataTransfer.files) || []);
-    if (files.length > 0 && state.currentFolderId) queueAdminUploads(files);
+    if (files.length > 0 && state.currentFolderId) openUploadReview(files);
   });
 
   /* ---------- Strict Adaptive Auto-Compression Engine (Target <= 1 MB, Quality Retained <= 10 MB) ---------- */
@@ -1849,12 +2223,13 @@
     const targetFolderId = state.currentFolderId;
     let uploadedAny = false;
 
-    for (const rawFile of batch) {
+    // Create all progress cards upfront, then run compression + direct-to-Drive upload in parallel!
+    const cards = batch.map((rawFile) => {
       const card = node("div", "admin-upload-item");
       const top = node("div", "admin-upload-item-top");
       const nameEl = node("span", "admin-upload-name", rawFile.name);
       top.appendChild(nameEl);
-      const statusEl = node("span", "admin-file-meta", "Analyzing…");
+      const statusEl = node("span", "admin-file-meta", "Queued…");
       top.appendChild(statusEl);
       const track = node("div", "admin-progress-track");
       const bar = node("div", "admin-progress-bar");
@@ -1862,10 +2237,13 @@
       card.appendChild(top);
       card.appendChild(track);
       queueEl.prepend(card);
+      return { rawFile, nameEl, statusEl, bar };
+    });
 
+    await runWithConcurrency(cards, UPLOAD_CONCURRENCY, async ({ rawFile, nameEl, statusEl, bar }) => {
       if (rawFile.size <= 0 || rawFile.size > MAX_RAW_SELECT_BYTES) {
         statusEl.textContent = "Skipped (raw max 50 MB)";
-        continue;
+        return;
       }
 
       try {
@@ -1916,7 +2294,7 @@
       } catch (err) {
         statusEl.textContent = `Error: ${err.message || "Failed"}`;
       }
-    }
+    });
 
     if (uploadedAny && state.currentFolderId === targetFolderId) {
       invalidateFolderCache(targetFolderId);
@@ -2255,6 +2633,7 @@
 
   /* ---------- Boot ---------- */
   async function boot() {
+    initAdminPwaAndMasking();
     try {
       state.config = await api("/api/admin/config");
     } catch {
@@ -2272,6 +2651,7 @@
       // Not signed in yet — fall through to One Tap gate
     }
     renderAuthGate();
+    maybeShowAdminInstallPrompt();
   }
 
   boot();

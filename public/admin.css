@@ -1279,6 +1279,169 @@
   background-color: var(--accent-crimson-soft);
 }
 
+/* ---------- Pre-Upload Multi-File Review & Editor Modal ---------- */
+.admin-review-modal {
+  max-width: min(680px, 96vw);
+  width: 96vw;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.admin-review-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.admin-review-hint {
+  margin-bottom: 2px;
+  font-size: 0.9rem;
+}
+
+.admin-review-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  max-height: 52dvh;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+
+.admin-review-row {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border-radius: 14px;
+  border: 1px solid rgba(245, 242, 237, 0.14);
+  background-color: #181818;
+}
+
+.admin-review-row-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.admin-review-meta {
+  font-size: 0.84rem;
+  color: rgba(245, 242, 237, 0.62);
+  word-break: break-word;
+}
+
+.admin-review-remove-btn {
+  width: 30px;
+  height: 30px;
+  min-width: 30px;
+  padding: 0;
+  border-radius: 999px;
+  border: 1px solid rgba(245, 242, 237, 0.16);
+  background-color: transparent;
+  color: rgba(245, 242, 237, 0.8);
+  font-size: 1.05rem;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.admin-review-remove-btn:hover {
+  border-color: #8B0D1A;
+  background-color: rgba(139, 13, 26, 0.28);
+  color: #F5F2ED;
+}
+
+.admin-review-controls {
+  display: grid;
+  grid-template-columns: 1fr 170px;
+  gap: 8px;
+  align-items: end;
+}
+
+.admin-review-name-group {
+  display: flex;
+  align-items: center;
+  gap: 0;
+  min-width: 0;
+}
+
+.admin-review-name-input {
+  border-top-right-radius: 0;
+  border-bottom-right-radius: 0;
+  border-right: none;
+  min-width: 0;
+}
+
+.admin-review-ext {
+  height: 40px;
+  display: inline-flex;
+  align-items: center;
+  padding: 0 10px;
+  border-top-right-radius: 12px;
+  border-bottom-right-radius: 12px;
+  border: 1px solid rgba(245, 242, 237, 0.18);
+  background-color: #0F0F0F;
+  color: rgba(245, 242, 237, 0.72);
+  font-size: 0.82rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.admin-review-date-label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 0.76rem;
+  color: rgba(245, 242, 237, 0.65);
+}
+
+.admin-review-date-input {
+  color-scheme: dark;
+  padding: 0 10px;
+  font-size: 0.9rem;
+}
+
+/* ---------- Separate Admin PWA Install Modal ---------- */
+.admin-install-modal {
+  border-color: #8B0D1A;
+}
+
+.admin-install-hero {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  margin-bottom: 14px;
+}
+
+.admin-install-logo {
+  width: 52px;
+  height: 52px;
+  padding: 3px;
+}
+
+.admin-install-copy {
+  min-width: 0;
+}
+
+.admin-install-notice {
+  margin: 0 0 4px;
+  font-size: 1rem;
+  font-weight: 700;
+  color: #F5F2ED;
+  line-height: 1.35;
+}
+
+.admin-install-sub {
+  margin: 0;
+  font-size: 0.88rem;
+  color: rgba(245, 242, 237, 0.68);
+  line-height: 1.4;
+}
+
 /* ---------- Mobile Responsiveness ---------- */
 @media (max-width: 760px) {
   .admin-form-grid {
@@ -1319,5 +1482,13 @@
 
   .admin-action-group .admin-btn {
     flex: 1;
+  }
+
+  .admin-review-controls {
+    grid-template-columns: 1fr;
+  }
+
+  .admin-install-hero {
+    align-items: flex-start;
   }
 }
