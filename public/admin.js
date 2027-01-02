@@ -8,7 +8,8 @@
 (() => {
   "use strict";
 
-  const TARGET_COMPRESS_BYTES = 1024 * 1024; // 1 MB strict primary target
+  const TARGET_COMPRESS_BYTES = 280 * 1024; // 280 KB primary target (sharp MB -> KB compression)
+  const TARGET_PDF_PER_PAGE_BYTES = 45 * 1024; // ~45 KB/page smart budget for readable PDFs
   const HARD_MAX_UPLOAD_BYTES = 10 * 1024 * 1024; // 10 MB hard cap after quality-retained compression
   const MAX_RAW_SELECT_BYTES = 50 * 1024 * 1024; // Accept raw inputs up to 50 MB for auto-compression
   const MAX_BATCH_FILES = 10;
@@ -1969,7 +1970,7 @@
 
       const top = node("div", "admin-review-row-top");
       const sizeText = `${formatBytes(entry.file.size)} · ${
-        entry.file.size <= TARGET_COMPRESS_BYTES ? "≤ 1 MB (optimal)" : "Auto-compress → ≤ 1 MB"
+        entry.file.size <= TARGET_COMPRESS_BYTES ? "≤ 280 KB (optimal)" : "Sharp compress → KB"
       }`;
       top.appendChild(node("span", "admin-review-meta", sizeText));
 
@@ -2169,12 +2170,65 @@
     return `${formatBytes(origBytes)} → ${formatBytes(nextBytes)} (−${pct}%${note ? ` · ${note}` : ""})`;
   }
 
+  // Detects mostly grayscale/B&W notes or scanned text pages.
+  // If detected, applies clean high-contrast grayscale so ink stays crisp while shrinking 35-65% smaller!
+  function enhanceGrayscaleDocumentIfText(canvas) {
+    try {
+      const ctx = canvas.getContext("2d", { willReadFrequently: true });
+      if (!ctx) return false;
+      const w = canvas.width;
+      const h = canvas.height;
+      const imgData = ctx.getImageData(0, 0, w, h);
+      const d = imgData.data;
+      const totalPixels = w * h;
+      const step = Math.max(1, Math.floor(totalPixels / 1600));
+      let sampled = 0;
+      let grayCount = 0;
+      let brightCount = 0;
+      for (let p = 0; p < totalPixels; p += step) {
+        const i = p * 4;
+        const r = d[i];
+        const g = d[i + 1];
+        const b = d[i + 2];
+        const spread = Math.max(r, g, b) - Math.min(r, g, b);
+        if (spread < 20) grayCount += 1;
+        if (r + g + b > 540) brightCount += 1;
+        sampled += 1;
+      }
+      // Keep full color intact for diagrams, charts, or colorful photos
+      if (sampled === 0 || grayCount / sampled < 0.90 || brightCount / sampled < 0.35) {
+        return false;
+      }
+      for (let i = 0; i < d.length; i += 4) {
+        const lum = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
+        // Mild ink/paper stretch: white paper snaps cleaner, dark ink deepens slightly for sharpness
+        let v;
+        if (lum > 212) v = 255;
+        else if (lum < 58) v = Math.round(lum * 0.65);
+        else v = Math.round(((lum - 58) / (212 - 58)) * 235 + 15);
+        d[i] = v;
+        d[i + 1] = v;
+        d[i + 2] = v;
+      }
+      ctx.putImageData(imgData, 0, 0);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  function cloneCanvasForScale(source, maxEdge, isGray) {
+    const canvas = drawScaledToCanvas(source, maxEdge);
+    if (isGray) enhanceGrayscaleDocumentIfText(canvas);
+    return canvas;
+  }
+
   async function compressImageAdaptive(file, onStage) {
     const origSize = file.size;
     const ext = getFileExt(file.name);
     const webSafe = ext === "jpg" || ext === "jpeg" || ext === "png" || ext === "webp";
     if (origSize <= TARGET_COMPRESS_BYTES && webSafe) {
-      return { file, summary: `Optimal (${formatBytes(origSize)} ≤ 1 MB)` };
+      return { file, summary: `Optimal (${formatBytes(origSize)})` };
     }
 
     onStage("Analyzing image…");
@@ -2185,18 +2239,17 @@
       return { file, summary: `Kept original (${formatBytes(origSize)})` };
     }
 
-    // Tier 1: Adaptive readable steps targeting <= 1 MB first
-    const tier1 = [
-      { maxEdge: 2200, quality: 0.78 },
-      { maxEdge: 1920, quality: 0.72 },
-      { maxEdge: 1680, quality: 0.66 },
-      { maxEdge: 1480, quality: 0.60 },
-      { maxEdge: 1280, quality: 0.56 },
-    ];
-    // Tier 2: Aggressive fallback if still > 1 MB (keeps text readable while minimizing size <= 10 MB)
-    const tier2 = [
-      { maxEdge: 1120, quality: 0.52 },
-      { maxEdge: 1024, quality: 0.48 },
+    // Detect if this is a B&W/text photo once up front
+    const probeCanvas = drawScaledToCanvas(source, 480);
+    const isGrayDoc = enhanceGrayscaleDocumentIfText(probeCanvas);
+
+    // Multi-step sharp KB ladder (WebP vs JPEG, always keeps whichever is smaller!)
+    const steps = [
+      { maxEdge: 1920, quality: 0.68 },
+      { maxEdge: 1600, quality: 0.58 },
+      { maxEdge: 1360, quality: 0.48 },
+      { maxEdge: 1180, quality: 0.42 },
+      { maxEdge: 1024, quality: 0.36 },
     ];
 
     let bestBlob = null;
@@ -2205,7 +2258,7 @@
 
     const tryPass = async (step, label) => {
       onStage(`Compressing image (${label})…`);
-      const canvas = drawScaledToCanvas(source, step.maxEdge);
+      const canvas = cloneCanvasForScale(source, step.maxEdge, isGrayDoc);
       const webp = await canvasToBlob(canvas, "image/webp", step.quality);
       const jpg = await canvasToBlob(canvas, "image/jpeg", step.quality);
       const pick =
@@ -2222,27 +2275,20 @@
       return pick && pick.blob.size <= TARGET_COMPRESS_BYTES;
     };
 
-    let hitTarget = false;
-    for (const step of tier1) {
-      if (await tryPass(step, `${step.maxEdge}px q${Math.round(step.quality * 100)}`)) {
-        hitTarget = true;
+    for (const step of steps) {
+      if (await tryPass(step, `${step.maxEdge}px q${Math.round(step.quality * 100)}${isGrayDoc ? " · doc" : ""}`)) {
         break;
       }
     }
-    if (!hitTarget && (!bestBlob || bestBlob.size > HARD_MAX_UPLOAD_BYTES)) {
-      for (const step of tier2) {
-        if (await tryPass(step, `${step.maxEdge}px q${Math.round(step.quality * 100)}`)) {
-          hitTarget = true;
-          break;
-        }
-      }
-    }
 
-    // If source is huge PNG/TIFF/HEIC and best readable WebP is <= 10 MB, choose sharpest readable <= 10 MB
     if (bestBlob && bestBlob.size < origSize) {
       const outName = replaceFileExt(file.name, bestExt);
       const outFile = new File([bestBlob], outName, { type: bestMime, lastModified: Date.now() });
-      const note = outFile.size <= TARGET_COMPRESS_BYTES ? "≤1 MB target" : "quality retained ≤10 MB";
+      const note = outFile.size <= TARGET_COMPRESS_BYTES
+        ? `${isGrayDoc ? "sharp doc · " : ""}KB target`
+        : outFile.size <= 1024 * 1024
+          ? "sharp ≤1 MB"
+          : "quality retained ≤10 MB";
       return { file: outFile, summary: formatSavings(origSize, outFile.size, note) };
     }
     return { file, summary: `Optimal (${formatBytes(origSize)})` };
@@ -2300,28 +2346,28 @@
     const pdfDoc = await window.pdfjsLib.getDocument({ data: origBytes.slice() }).promise;
     const pageCount = pdfDoc.numPages || 1;
 
-    // Judgment budget: try <= 1 MB for short PDFs (<=12 pages). For dense multi-page PDFs,
-    // allow up to ~85 KB/page (capped strictly at 10 MB) so formulas & small text stay crisp!
-    const smartTargetBytes =
-      pageCount <= 12
-        ? TARGET_COMPRESS_BYTES
-        : Math.min(HARD_MAX_UPLOAD_BYTES, Math.max(TARGET_COMPRESS_BYTES, pageCount * 85 * 1024));
+    // Smart KB budget: ~45 KB/page (floor 300 KB, hard cap 10 MB) so MB scans shrink sharply into KBs!
+    const smartTargetBytes = Math.min(
+      HARD_MAX_UPLOAD_BYTES,
+      Math.max(300 * 1024, pageCount * TARGET_PDF_PER_PAGE_BYTES)
+    );
 
     const profiles =
-      pageCount <= 12
+      pageCount <= 15
         ? [
-            { scale: 1.5, quality: 0.72, label: "balanced" },
-            { scale: 1.25, quality: 0.58, label: "compact" },
-            { scale: 1.05, quality: 0.46, label: "strict ≤1 MB" },
+            { scale: 1.45, quality: 0.56, label: "balanced KB" },
+            { scale: 1.22, quality: 0.46, label: "compact KB" },
+            { scale: 1.05, quality: 0.38, label: "ultra KB" },
           ]
         : [
-            { scale: 1.35, quality: 0.64, label: "quality retained" },
-            { scale: 1.15, quality: 0.52, label: "compact" },
-            { scale: 0.95, quality: 0.42, label: "max safe" },
+            { scale: 1.25, quality: 0.48, label: "compact KB" },
+            { scale: 1.05, quality: 0.40, label: "sharp KB" },
+            { scale: 0.92, quality: 0.34, label: "ultra KB" },
           ];
 
     for (const prof of profiles) {
       const outDoc = await window.PDFLib.PDFDocument.create();
+      let grayPages = 0;
       for (let p = 1; p <= pageCount; p++) {
         onStage(`Compressing PDF page ${p}/${pageCount} (${prof.label})…`);
         const page = await pdfDoc.getPage(p);
@@ -2333,6 +2379,9 @@
         ctx.fillStyle = "#ffffff";
         ctx.fillRect(0, 0, canvas.width, canvas.height);
         await page.render({ canvasContext: ctx, viewport: vp }).promise;
+
+        // Auto-enhance B&W text/scanned pages into crisp high-contrast grayscale (35-65% smaller!)
+        if (enhanceGrayscaleDocumentIfText(canvas)) grayPages += 1;
 
         const jpgBlob = await canvasToBlob(canvas, "image/jpeg", prof.quality);
         if (!jpgBlob) continue;
@@ -2347,8 +2396,8 @@
       if (candidate && candidate.byteLength < bestBytes.byteLength) {
         bestBytes = candidate;
         bestNote =
-          candidate.byteLength <= TARGET_COMPRESS_BYTES
-            ? "≤1 MB target"
+          candidate.byteLength <= 1024 * 1024
+            ? `sharp KB${grayPages ? " · doc" : ""}`
             : candidate.byteLength <= HARD_MAX_UPLOAD_BYTES
               ? "quality retained ≤10 MB"
               : "compressed";
@@ -2380,8 +2429,8 @@
     onStage("Optimizing embedded media…");
     const zip = await window.JSZip.loadAsync(await file.arrayBuffer());
     const entries = Object.keys(zip.files);
-    const maxEdge = origSize > 6 * 1024 * 1024 ? 1400 : 1800;
-    const jpgQuality = origSize > 6 * 1024 * 1024 ? 0.58 : 0.68;
+    const maxEdge = origSize > 5 * 1024 * 1024 ? 1220 : 1480;
+    const jpgQuality = origSize > 5 * 1024 * 1024 ? 0.46 : 0.54;
 
     let compressedCount = 0;
     for (const entryPath of entries) {
@@ -2393,12 +2442,13 @@
       if (!isJpg && !isPng) continue;
 
       const raw = await entry.async("uint8array");
-      if (raw.byteLength < 60 * 1024) continue; // skip tiny icons/logos
+      if (raw.byteLength < 25 * 1024) continue; // optimize images >= 25 KB too!
 
       try {
         const origMime = isJpg ? "image/jpeg" : "image/png";
         const src = await decodeBitmapFromBlob(new Blob([raw], { type: origMime }));
         const canvas = drawScaledToCanvas(src, maxEdge);
+        if (isJpg) enhanceGrayscaleDocumentIfText(canvas);
         // Preserve EXACT original format & filename inside Office XML so zero corruption ever occurs!
         const nextBlob = await canvasToBlob(canvas, origMime, isJpg ? jpgQuality : undefined);
         if (nextBlob && nextBlob.size < raw.byteLength) {

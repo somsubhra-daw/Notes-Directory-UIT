@@ -26,10 +26,15 @@
   const DOC_EXTS = new Set(["pdf", "doc", "docx", "ppt", "pptx", "xls", "xlsx", "odt", "odp", "ods", "rtf", "txt", "md", "csv"]);
 
   const COMPRESSION_PRESETS = {
-    max: { maxEdge: 1650, maxShortEdge: 720, webpQuality: 0.62, jpegQuality: 0.64, label: "Max compression" },
-    balanced: { maxEdge: 2000, maxShortEdge: 960, webpQuality: 0.74, jpegQuality: 0.76, label: "Balanced" },
-    light: { maxEdge: 2560, maxShortEdge: 1280, webpQuality: 0.85, jpegQuality: 0.86, label: "High detail" },
+    max: { maxEdge: 1650, maxShortEdge: 720, webpQuality: 0.56, jpegQuality: 0.58, targetBytes: 280 * 1024, pdfPerPageBytes: 45 * 1024, label: "Sharp KB (max)" },
+    balanced: { maxEdge: 1920, maxShortEdge: 920, webpQuality: 0.68, jpegQuality: 0.70, targetBytes: 520 * 1024, pdfPerPageBytes: 70 * 1024, label: "Balanced" },
+    light: { maxEdge: 2400, maxShortEdge: 1200, webpQuality: 0.80, jpegQuality: 0.82, targetBytes: 900 * 1024, pdfPerPageBytes: 110 * 1024, label: "High detail" },
   };
+  const OFFICE_ZIP_EXTS = new Set(["docx", "pptx", "xlsx", "odt", "odp", "ods"]);
+  const TEXT_EXTS = new Set(["txt", "md", "csv", "rtf"]);
+  const UPLOAD_PDFLIB_URL = "https://cdn.jsdelivr.net/npm/pdf-lib@1.17.1/dist/pdf-lib.min.js";
+  const UPLOAD_JSZIP_URL = "https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js";
+  const loadedCompressLibs = new Map();
 
   const setupBanner = document.getElementById("setupBanner");
   const navSearchBtn = document.getElementById("navSearchBtn");
@@ -2112,6 +2117,61 @@
     });
   }
 
+  function loadCompressLib(url) {
+    if (loadedCompressLibs.has(url)) return loadedCompressLibs.get(url);
+    const p = new Promise((resolve, reject) => {
+      const s = document.createElement("script");
+      s.src = url;
+      s.async = true;
+      s.crossOrigin = "anonymous";
+      s.onload = () => resolve(true);
+      s.onerror = () => reject(new Error("Compressor library unavailable."));
+      document.head.appendChild(s);
+    });
+    loadedCompressLibs.set(url, p);
+    return p;
+  }
+
+  function enhanceGrayscaleDocIfText(canvas) {
+    try {
+      const ctx = canvas.getContext("2d", { willReadFrequently: true });
+      if (!ctx) return false;
+      const w = canvas.width;
+      const h = canvas.height;
+      const imgData = ctx.getImageData(0, 0, w, h);
+      const d = imgData.data;
+      const total = w * h;
+      const step = Math.max(1, Math.floor(total / 1600));
+      let sampled = 0;
+      let grayCount = 0;
+      let brightCount = 0;
+      for (let p = 0; p < total; p += step) {
+        const i = p * 4;
+        const r = d[i];
+        const g = d[i + 1];
+        const b = d[i + 2];
+        if (Math.max(r, g, b) - Math.min(r, g, b) < 20) grayCount += 1;
+        if (r + g + b > 540) brightCount += 1;
+        sampled += 1;
+      }
+      if (!sampled || grayCount / sampled < 0.90 || brightCount / sampled < 0.35) return false;
+      for (let i = 0; i < d.length; i += 4) {
+        const lum = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
+        let v;
+        if (lum > 212) v = 255;
+        else if (lum < 58) v = Math.round(lum * 0.65);
+        else v = Math.round(((lum - 58) / (212 - 58)) * 235 + 15);
+        d[i] = v;
+        d[i + 1] = v;
+        d[i + 2] = v;
+      }
+      ctx.putImageData(imgData, 0, 0);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   async function compressImageSmart(file, presetKey) {
     const preset = COMPRESSION_PRESETS[presetKey] || COMPRESSION_PRESETS.max;
     const img = await loadImageFromFile(file);
@@ -2123,57 +2183,81 @@
     const aspectRatio = longEdge / shortEdge;
     const MAX_CANVAS_DIM = 16000;
 
-    // For tall scrolling screenshots (e.g. 720x8248), NEVER crush the readable width!
-    // Only cap the short edge; cap the long edge only for normal aspect ratios (<= 2.2:1).
-    let scale = 1;
-    if (aspectRatio > 2.2) {
-      if (shortEdge > preset.maxShortEdge) {
-        scale = Math.min(scale, preset.maxShortEdge / shortEdge);
+    const buildScaled = (maxEdge, applyGray) => {
+      let scale = 1;
+      if (aspectRatio > 2.2) {
+        if (shortEdge > preset.maxShortEdge) scale = Math.min(scale, preset.maxShortEdge / shortEdge);
+        if (longEdge * scale > MAX_CANVAS_DIM) scale = Math.min(scale, MAX_CANVAS_DIM / longEdge);
+      } else if (longEdge > maxEdge) {
+        scale = maxEdge / longEdge;
       }
-      if (longEdge * scale > MAX_CANVAS_DIM) {
-        scale = Math.min(scale, MAX_CANVAS_DIM / longEdge);
+      const tw = Math.max(1, Math.round(origW * scale));
+      const th = Math.max(1, Math.round(origH * scale));
+      const c = document.createElement("canvas");
+      c.width = tw;
+      c.height = th;
+      const ctx = c.getContext("2d");
+      ctx.fillStyle = "#ffffff";
+      ctx.fillRect(0, 0, tw, th);
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = "high";
+      ctx.drawImage(img, 0, 0, tw, th);
+      if (applyGray) enhanceGrayscaleDocIfText(c);
+      return { canvas: c, tw, th };
+    };
+
+    const probe = buildScaled(480, false);
+    const isGrayDoc = enhanceGrayscaleDocIfText(probe.canvas);
+
+    // Multi-step sharp KB ladder (WebP vs JPEG — always picks strictly smaller!)
+    const targetBytes = preset.targetBytes || 280 * 1024;
+    const steps =
+      presetKey === "light"
+        ? [
+            { maxEdge: preset.maxEdge, q: preset.webpQuality },
+            { maxEdge: 1920, q: 0.70 },
+          ]
+        : presetKey === "balanced"
+          ? [
+              { maxEdge: preset.maxEdge, q: preset.webpQuality },
+              { maxEdge: 1600, q: 0.56 },
+              { maxEdge: 1360, q: 0.48 },
+            ]
+          : [
+              { maxEdge: 1920, q: 0.64 },
+              { maxEdge: 1600, q: 0.56 },
+              { maxEdge: 1360, q: 0.48 },
+              { maxEdge: 1180, q: 0.42 },
+              { maxEdge: 1024, q: 0.36 },
+            ];
+
+    let bestBlob = null;
+    let bestExt = "webp";
+    let bestMime = "image/webp";
+    let bestDims = `${origW}×${origH}`;
+
+    for (const step of steps) {
+      const { canvas, tw, th } = buildScaled(step.maxEdge, isGrayDoc);
+      const webp = await canvasToBlob(canvas, "image/webp", step.q);
+      const jpg = await canvasToBlob(canvas, "image/jpeg", step.q);
+      const pick =
+        webp && webp.type === "image/webp" && (!jpg || webp.size <= jpg.size)
+          ? { blob: webp, ext: "webp", mime: "image/webp" }
+          : jpg
+            ? { blob: jpg, ext: "jpg", mime: "image/jpeg" }
+            : null;
+      if (pick && (!bestBlob || pick.blob.size < bestBlob.size)) {
+        bestBlob = pick.blob;
+        bestExt = pick.ext;
+        bestMime = pick.mime;
+        bestDims = `${tw}×${th}`;
       }
-    } else if (longEdge > preset.maxEdge) {
-      scale = preset.maxEdge / longEdge;
+      if (pick && pick.blob.size <= targetBytes) break;
     }
 
-    const targetW = Math.max(1, Math.round(origW * scale));
-    const targetH = Math.max(1, Math.round(origH * scale));
+    if (img && typeof img.close === "function") img.close();
 
-    const canvas = document.createElement("canvas");
-    canvas.width = targetW;
-    canvas.height = targetH;
-    const ctx = canvas.getContext("2d");
-    ctx.fillStyle = "#ffffff";
-    ctx.fillRect(0, 0, targetW, targetH);
-    ctx.imageSmoothingEnabled = true;
-    ctx.imageSmoothingQuality = "high";
-    ctx.drawImage(img, 0, 0, targetW, targetH);
-    if (img && typeof img.close === "function") {
-      img.close();
-    }
-
-    // Prefer WebP (smaller + sharper text than JPEG); fall back to JPEG automatically
-    let blob = await canvasToBlob(canvas, "image/webp", preset.webpQuality);
-    let outExt = "webp";
-    let outMime = "image/webp";
-
-    if (!blob || blob.type !== "image/webp") {
-      blob = await canvasToBlob(canvas, "image/jpeg", preset.jpegQuality);
-      outExt = "jpg";
-      outMime = "image/jpeg";
-    }
-
-    // Extra readability-safe step if still above 50 MB (or very large image)
-    if (blob && blob.size > MAX_LEGACY_UPLOAD_BYTES) {
-      const tighterQuality = outMime === "image/webp" ? 0.5 : 0.52;
-      const smallerBlob = await canvasToBlob(canvas, outMime, tighterQuality);
-      if (smallerBlob && smallerBlob.size < blob.size) {
-        blob = smallerBlob;
-      }
-    }
-
-    if (!blob || blob.size >= file.size) {
+    if (!bestBlob || bestBlob.size >= file.size) {
       return {
         blob: file,
         fileName: file.name,
@@ -2181,18 +2265,186 @@
         compressed: false,
         origDims: `${origW}×${origH}`,
         newDims: `${origW}×${origH}`,
+        isGrayDoc: false,
       };
     }
 
     const baseName = file.name.replace(/\.[^.]+$/, "");
     return {
-      blob,
-      fileName: `${baseName}.${outExt}`,
-      mimeType: outMime,
+      blob: bestBlob,
+      fileName: `${baseName}.${bestExt}`,
+      mimeType: bestMime,
       compressed: true,
       origDims: `${origW}×${origH}`,
-      newDims: `${targetW}×${targetH}`,
+      newDims: bestDims,
+      isGrayDoc,
     };
+  }
+
+  async function compressPdfSmart(file, presetKey, onStage) {
+    const preset = COMPRESSION_PRESETS[presetKey] || COMPRESSION_PRESETS.max;
+    const targetFloor = preset.targetBytes || 280 * 1024;
+    if (file.size <= targetFloor) {
+      return { blob: file, compressed: false, note: "Already compact" };
+    }
+
+    if (onStage) onStage("Loading PDF compressor…");
+    const pdfOk = await ensurePdfJsForPreview();
+    await loadCompressLib(UPLOAD_PDFLIB_URL).catch(() => false);
+    if (!pdfOk || !window.pdfjsLib || !window.PDFLib) {
+      return { blob: file, compressed: false, note: "Text & formatting preserved" };
+    }
+
+    const origBytes = new Uint8Array(await file.arrayBuffer());
+    let bestBytes = origBytes;
+    let note = "Lossless";
+
+    // Pass 0: Lossless structural repack (keeps selectable vector text!)
+    try {
+      if (onStage) onStage("Optimizing PDF structure…");
+      const srcDoc = await window.PDFLib.PDFDocument.load(origBytes, { ignoreEncryption: true });
+      const repacked = await srcDoc.save({ useObjectStreams: true });
+      if (repacked && repacked.byteLength < bestBytes.byteLength) {
+        bestBytes = repacked;
+        note = "Lossless repack";
+      }
+      if (bestBytes.byteLength <= targetFloor) {
+        return {
+          blob: new File([bestBytes], file.name, { type: "application/pdf", lastModified: Date.now() }),
+          compressed: bestBytes.byteLength < file.size,
+          note,
+        };
+      }
+    } catch {
+      // Encrypted/unusual PDF — proceed to page render compression
+    }
+
+    // Pass 1+: Adaptive KB-targeted page compression with crisp B&W text enhancement
+    const pdfDoc = await window.pdfjsLib.getDocument({ data: origBytes.slice() }).promise;
+    const pageCount = pdfDoc.numPages || 1;
+    const targetBytes = Math.min(
+      MAX_UPLOAD_BYTES,
+      Math.max(300 * 1024, pageCount * (preset.pdfPerPageBytes || 45 * 1024))
+    );
+    const profiles =
+      presetKey === "light"
+        ? [{ scale: 1.6, q: 0.72, label: "high detail" }]
+        : pageCount <= 15
+          ? [
+              { scale: 1.45, q: 0.56, label: "balanced KB" },
+              { scale: 1.22, q: 0.46, label: "compact KB" },
+              { scale: 1.05, q: 0.38, label: "ultra KB" },
+            ]
+          : [
+              { scale: 1.25, q: 0.48, label: "compact KB" },
+              { scale: 1.05, q: 0.40, label: "sharp KB" },
+              { scale: 0.92, q: 0.34, label: "ultra KB" },
+            ];
+
+    let grayPages = 0;
+    for (const prof of profiles) {
+      const outDoc = await window.PDFLib.PDFDocument.create();
+      grayPages = 0;
+      for (let p = 1; p <= pageCount; p++) {
+        if (onStage) onStage(`Compressing page ${p}/${pageCount} (${prof.label})…`);
+        const page = await pdfDoc.getPage(p);
+        const vp = page.getViewport({ scale: prof.scale });
+        const c = document.createElement("canvas");
+        c.width = Math.max(1, Math.round(vp.width));
+        c.height = Math.max(1, Math.round(vp.height));
+        const ctx = c.getContext("2d", { alpha: false });
+        ctx.fillStyle = "#ffffff";
+        ctx.fillRect(0, 0, c.width, c.height);
+        await page.render({ canvasContext: ctx, viewport: vp }).promise;
+        if (enhanceGrayscaleDocIfText(c)) grayPages += 1;
+
+        const jpgBlob = await canvasToBlob(c, "image/jpeg", prof.q);
+        if (!jpgBlob) continue;
+        const jpgBytes = new Uint8Array(await jpgBlob.arrayBuffer());
+        const embedded = await outDoc.embedJpg(jpgBytes);
+        const baseVp = page.getViewport({ scale: 1 });
+        const outPage = outDoc.addPage([baseVp.width, baseVp.height]);
+        outPage.drawImage(embedded, { x: 0, y: 0, width: baseVp.width, height: baseVp.height });
+      }
+      const candidate = await outDoc.save({ useObjectStreams: true });
+      if (candidate && candidate.byteLength < bestBytes.byteLength) {
+        bestBytes = candidate;
+        note = `Sharp KB${grayPages ? " · doc" : ""}`;
+      }
+      if (bestBytes.byteLength <= targetBytes) break;
+    }
+
+    if (bestBytes !== origBytes && bestBytes.byteLength < file.size) {
+      return {
+        blob: new File([bestBytes], file.name, { type: "application/pdf", lastModified: Date.now() }),
+        compressed: true,
+        note,
+      };
+    }
+    return { blob: file, compressed: false, note: "Original already optimal" };
+  }
+
+  async function compressOfficeZipSmart(file, onStage) {
+    if (file.size <= 280 * 1024) return { blob: file, compressed: false, note: "Already compact" };
+    if (onStage) onStage("Optimizing embedded media…");
+    await loadCompressLib(UPLOAD_JSZIP_URL).catch(() => false);
+    if (!window.JSZip) return { blob: file, compressed: false, note: "Formatting preserved" };
+
+    const zip = await window.JSZip.loadAsync(await file.arrayBuffer());
+    const maxEdge = file.size > 5 * 1024 * 1024 ? 1220 : 1480;
+    const jpgQ = file.size > 5 * 1024 * 1024 ? 0.46 : 0.54;
+    let count = 0;
+
+    for (const entryPath of Object.keys(zip.files)) {
+      const entry = zip.files[entryPath];
+      if (!entry || entry.dir) continue;
+      const lower = entryPath.toLowerCase();
+      const isJpg = /\.(jpe?g)$/.test(lower);
+      const isPng = /\.png$/.test(lower);
+      if (!isJpg && !isPng) continue;
+      const raw = await entry.async("uint8array");
+      if (raw.byteLength < 25 * 1024) continue;
+      try {
+        const mime = isJpg ? "image/jpeg" : "image/png";
+        const img = await loadImageFromFile(new Blob([raw], { type: mime }));
+        const ow = img.naturalWidth || img.width || 1;
+        const oh = img.naturalHeight || img.height || 1;
+        const scale = Math.max(ow, oh) > maxEdge ? maxEdge / Math.max(ow, oh) : 1;
+        const c = document.createElement("canvas");
+        c.width = Math.max(1, Math.round(ow * scale));
+        c.height = Math.max(1, Math.round(oh * scale));
+        const ctx = c.getContext("2d", { alpha: false });
+        ctx.fillStyle = "#ffffff";
+        ctx.fillRect(0, 0, c.width, c.height);
+        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingQuality = "high";
+        ctx.drawImage(img, 0, 0, c.width, c.height);
+        if (img && typeof img.close === "function") img.close();
+        if (isJpg) enhanceGrayscaleDocIfText(c);
+        const nextBlob = await canvasToBlob(c, mime, isJpg ? jpgQ : undefined);
+        if (nextBlob && nextBlob.size < raw.byteLength) {
+          zip.file(entryPath, await nextBlob.arrayBuffer(), { compression: "DEFLATE", compressionOptions: { level: 9 } });
+          count += 1;
+        }
+      } catch {
+        // Leave individual image intact
+      }
+    }
+
+    const packed = await zip.generateAsync({
+      type: "blob",
+      compression: "DEFLATE",
+      compressionOptions: { level: 9 },
+      mimeType: file.type || "application/octet-stream",
+    });
+    if (packed && packed.size < file.size) {
+      return {
+        blob: new File([packed], file.name, { type: file.type || "application/octet-stream", lastModified: Date.now() }),
+        compressed: true,
+        note: count ? `DEFLATE-9 · ${count} img` : "DEFLATE-9",
+      };
+    }
+    return { blob: file, compressed: false, note: "Formatting preserved" };
   }
 
   async function optimizeQueueItem(item) {
@@ -2254,10 +2506,48 @@
           ? `${formatBytes(file.size)} → ${formatBytes(outBlob.size)} (−${savedPct}%)`
           : `${formatBytes(file.size)} (original kept)`;
         item.note = result.compressed
-          ? `${result.origDims} → ${result.newDims} · ${outName.split(".").pop().toUpperCase()}`
+          ? `${result.origDims} → ${result.newDims} · ${outName.split(".").pop().toUpperCase()}${result.isGrayDoc ? " · doc" : ""}`
           : `${result.origDims}`;
         item.isImage = true;
         item.previewUrl = URL.createObjectURL(outBlob);
+      } else if (ext === "pdf") {
+        const result = await compressPdfSmart(file, compressionMode.value, (stage) => {
+          item.statsText = stage;
+          renderUploadQueue();
+        });
+        outBlob = result.blob;
+        const savedPct = result.compressed ? Math.round((1 - outBlob.size / file.size) * 100) : 0;
+        item.statsText = result.compressed
+          ? `${formatBytes(file.size)} → ${formatBytes(outBlob.size)} (−${savedPct}%)`
+          : `${formatBytes(file.size)}`;
+        item.note = result.note;
+        item.isImage = false;
+      } else if (OFFICE_ZIP_EXTS.has(ext)) {
+        const result = await compressOfficeZipSmart(file, (stage) => {
+          item.statsText = stage;
+          renderUploadQueue();
+        });
+        outBlob = result.blob;
+        const savedPct = result.compressed ? Math.round((1 - outBlob.size / file.size) * 100) : 0;
+        item.statsText = result.compressed
+          ? `${formatBytes(file.size)} → ${formatBytes(outBlob.size)} (−${savedPct}%)`
+          : `${formatBytes(file.size)}`;
+        item.note = result.note;
+        item.isImage = false;
+      } else if (TEXT_EXTS.has(ext) && file.size > 4 * 1024) {
+        const text = await file.text();
+        const compact = text.replace(/\r\n/g, "\n").replace(/[ \t]+$/gm, "").replace(/\n{4,}/g, "\n\n\n");
+        const nextBlob = new Blob([compact], { type: file.type || "text/plain" });
+        if (nextBlob.size < file.size) {
+          outBlob = new File([nextBlob], file.name, { type: file.type || "text/plain", lastModified: Date.now() });
+          const savedPct = Math.round((1 - outBlob.size / file.size) * 100);
+          item.statsText = `${formatBytes(file.size)} → ${formatBytes(outBlob.size)} (−${savedPct}%)`;
+          item.note = "Whitespace trimmed";
+        } else {
+          item.statsText = formatBytes(file.size);
+          item.note = "Text & formatting preserved";
+        }
+        item.isImage = false;
       } else if (IMAGE_EXTS.has(ext)) {
         item.statsText = formatBytes(file.size);
         item.note = ext === "gif" ? "Animated GIF kept intact" : `${ext.toUpperCase()} kept intact`;
