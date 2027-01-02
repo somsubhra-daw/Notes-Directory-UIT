@@ -33,11 +33,11 @@
 const DEPT_REGEX = /^[A-Za-z0-9 _-]{1,32}$/;
 const FILE_ID_REGEX = /^[A-Za-z0-9_-]{10,80}$/;
 const ALLOWED_LINK_HOSTS = new Set(["drive.google.com", "docs.google.com"]);
-const EDGE_CACHE_TTL_SECONDS = 120; // 2 min per Cloudflare PoP (0 KV reads/writes)
-const DIR_SWR_INTERVAL_SECONDS = 300; // 5 min background revalidate (protects Apps Script & KV free tiers)
+const EDGE_CACHE_TTL_SECONDS = 30; // 30s per Cloudflare PoP (fast updates, 0 KV reads on hits)
+const DIR_SWR_INTERVAL_SECONDS = 45; // 45s background revalidate (instant loads + fast sync!)
 const DIR_KV_TTL_SECONDS = 604800; // 7 days global KV fallback TTL
 const DIR_KV_FORCE_REFRESH_SECONDS = 3600; // Refresh KV timestamp at most hourly if unchanged
-const REFRESH_COOLDOWN_SECONDS = 15;
+const REFRESH_COOLDOWN_SECONDS = 5;
 const API_RATE_WINDOW_SECONDS = 60;
 const API_MAX_REQUESTS_PER_WINDOW = 60; // Per-IP anti-scraper guard on /api/directory & /api/pdf
 const TRAP_BAN_SECONDS = 600; // 10 min ban for bots hitting hidden /api/trap honeypot
@@ -2061,6 +2061,7 @@ function buildDirectoryJsonResponse(sanitizedPayload, cachedAtMs, contentHash, c
 
 async function computeDirectoryHash(sanitized) {
   const sig = JSON.stringify({
+    departments: sanitized.departments,
     semesters: sanitized.semesters,
     recentlyUploaded: sanitized.recentlyUploaded,
     syllabus: sanitized.syllabus,
@@ -2182,20 +2183,27 @@ async function handleDirectoryRequest(request, env, ctx, reqUrl) {
     const ageSeconds = cachedAt > 0 ? (Date.now() - cachedAt) / 1000 : Infinity;
 
     if (!wantsRefresh || ageSeconds < REFRESH_COOLDOWN_SECONDS) {
-      // Background SWR refresh only after 5 min (protects Apps Script & KV free tiers)
+      // Background SWR refresh after 45s with a 30s PoP lock so simultaneous users trigger at most 1 Apps Script call.
+      // Passing wantsRefresh: true bypasses Code.gs's internal cache quietly so new uploads sync within seconds!
       if (ageSeconds > DIR_SWR_INTERVAL_SECONDS && ctx && typeof ctx.waitUntil === "function") {
+        const lockKey = new Request(`${reqUrl.origin}/__dir_swr_lock_${encodeURIComponent(deptKey)}`, { method: "GET" });
         ctx.waitUntil(
-          fetchAndCacheDirectory({
-            env,
-            config,
-            cache,
-            cacheKey,
-            kvKey,
-            dept,
-            wantsRefresh: false,
-            prevHash: contentHash,
-            prevCachedAt: cachedAt,
-          }).catch(() => {})
+          (async () => {
+            const locked = await cache.match(lockKey);
+            if (locked) return;
+            await cache.put(lockKey, new Response("1", { headers: { "Cache-Control": "public, max-age=30" } })).catch(() => {});
+            await fetchAndCacheDirectory({
+              env,
+              config,
+              cache,
+              cacheKey,
+              kvKey,
+              dept,
+              wantsRefresh: true,
+              prevHash: contentHash,
+              prevCachedAt: cachedAt,
+            });
+          })().catch(() => {})
         );
       }
       const headers = new Headers(edgeCached.headers);
@@ -2229,18 +2237,24 @@ async function handleDirectoryRequest(request, env, ctx, reqUrl) {
       if (ctx && typeof ctx.waitUntil === "function") {
         ctx.waitUntil(cache.put(cacheKey, warmResp).catch(() => {}));
         if (ageSeconds > DIR_SWR_INTERVAL_SECONDS) {
+          const lockKey = new Request(`${reqUrl.origin}/__dir_swr_lock_${encodeURIComponent(deptKey)}`, { method: "GET" });
           ctx.waitUntil(
-            fetchAndCacheDirectory({
-              env,
-              config,
-              cache,
-              cacheKey,
-              kvKey,
-              dept,
-              wantsRefresh: false,
-              prevHash: contentHash,
-              prevCachedAt: cachedAt,
-            }).catch(() => {})
+            (async () => {
+              const locked = await cache.match(lockKey);
+              if (locked) return;
+              await cache.put(lockKey, new Response("1", { headers: { "Cache-Control": "public, max-age=30" } })).catch(() => {});
+              await fetchAndCacheDirectory({
+                env,
+                config,
+                cache,
+                cacheKey,
+                kvKey,
+                dept,
+                wantsRefresh: true,
+                prevHash: contentHash,
+                prevCachedAt: cachedAt,
+              });
+            })().catch(() => {})
           );
         }
       }
@@ -4255,15 +4269,35 @@ async function invalidateAllDirectoryCaches(env, ctx, reqUrl) {
         .delete(new Request(`${reqUrl.origin}/api/directory?dept=${encodeURIComponent(d)}`, { method: "GET" }))
         .catch(() => {})
     );
+    tasks.push(
+      edgeCache
+        .delete(new Request(`${reqUrl.origin}/__dir_swr_lock_${encodeURIComponent(d)}`, { method: "GET" }))
+        .catch(() => {})
+    );
     if (env.TUTOR_CACHE && typeof env.TUTOR_CACHE.delete === "function") {
       tasks.push(env.TUTOR_CACHE.delete(`dir_v1_${d}`).catch(() => {}));
     }
   }
 
-  if (ctx && typeof ctx.waitUntil === "function") {
-    ctx.waitUntil(Promise.all(tasks));
-  } else {
-    await Promise.all(tasks);
+  // Wait for cache deletion so subsequent reads never see stale data,
+  // then immediately pre-warm CSE in the background so the next visitor gets an instant hit!
+  await Promise.all(tasks);
+
+  const pubConfig = getValidatedUpstreamUrl(env);
+  if (!pubConfig.error && ctx && typeof ctx.waitUntil === "function") {
+    ctx.waitUntil(
+      fetchAndCacheDirectory({
+        env,
+        config: pubConfig,
+        cache: edgeCache,
+        cacheKey: new Request(`${reqUrl.origin}/api/directory?dept=CSE`, { method: "GET" }),
+        kvKey: "dir_v1_CSE",
+        dept: "CSE",
+        wantsRefresh: true,
+        prevHash: "",
+        prevCachedAt: 0,
+      }).catch(() => {})
+    );
   }
 }
 

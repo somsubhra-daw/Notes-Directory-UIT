@@ -167,7 +167,7 @@
   function getDirCacheKey(deptName) {
     return `uit_notes_dir_cache_v1_${String(deptName || department).trim().toUpperCase()}`;
   }
-  const TAB_REVALIDATE_MS = 5 * 60 * 1000;
+  const TAB_REVALIDATE_MS = 30 * 1000; // Re-check silently within 30s when switching back to tab
   let lastDirFetchAt = 0;
   let lastDirSignature = "";
 
@@ -601,11 +601,13 @@
 
   function syncSearchPlaceholder() {
     if (!searchInput) return;
-    const deptLabel = String(department || "CSE").trim().toUpperCase();
-    searchInput.placeholder =
-      state.departments.length > 0
-        ? `Search ${deptLabel} subjects, notes, PYQs...`
-        : "Search subjects, notes, PYQs...";
+    if (state.expandedDept) {
+      searchInput.placeholder = `Search ${String(state.expandedDept).trim().toUpperCase()} subjects, notes, PYQs...`;
+    } else if (state.departments.length > 0) {
+      searchInput.placeholder = "Search all branches, notes, PYQs...";
+    } else {
+      searchInput.placeholder = "Search subjects, notes, PYQs...";
+    }
   }
 
   function renderDepartmentCards() {
@@ -637,11 +639,9 @@
               .map((sem, idx) => {
                 const num = extractSemesterNumber(sem.title, idx);
                 const semActive = state.selectedSemesterId === sem.id;
-                const countLabel = `${sem.papers.length} ${sem.papers.length === 1 ? "paper" : "papers"}`;
                 return `
                   <button type="button" class="dept-sem-btn${semActive ? " is-active" : ""}" data-dept-sem="${escapeHtml(sem.id)}" aria-pressed="${semActive}">
                     <span class="dept-sem-title">Sem ${escapeHtml(num)}</span>
-                    <span class="dept-sem-meta">${escapeHtml(countLabel)}</span>
                   </button>
                 `;
               })
@@ -653,7 +653,6 @@
                 <div class="dept-sem-grid">
                   <button type="button" class="dept-sem-btn${allActive ? " is-active" : ""}" data-dept-sem="" aria-pressed="${allActive}">
                     <span class="dept-sem-title">All Sem</span>
-                    <span class="dept-sem-meta">${escapeHtml(String(state.semesters.length))} total</span>
                   </button>
                   ${semBtns}
                 </div>
@@ -667,7 +666,7 @@
         const stateLabel = isExpanded
           ? "Tap to collapse"
           : isActive
-            ? `${state.semesters.length} ${state.semesters.length === 1 ? "semester" : "semesters"} · Selected`
+            ? "Selected"
             : "Tap to browse";
 
         return `
@@ -691,10 +690,15 @@
     const alreadyExpanded =
       state.expandedDept && state.expandedDept.toUpperCase() === cleanTarget.toUpperCase();
 
-    // Clicking the currently expanded active department card simply collapses it (keeps dept selected!)
+    // Clicking the currently expanded active department card collapses it -> global multi-branch search!
     if (alreadyActive && alreadyExpanded) {
       state.expandedDept = "";
       renderDepartmentCards();
+      if (state.query.trim()) {
+        ensureAllBranchesLoaded();
+        render();
+        renderSearchDropdown();
+      }
       return;
     }
 
@@ -1124,6 +1128,55 @@
     const terms = rawQuery ? rawQuery.toLowerCase().split(/\s+/).filter(Boolean) : [];
     const isFiltering = terms.length > 0 || state.type !== "all";
 
+    // Global multi-branch search engine view when NO branch card is selected/expanded
+    if (!state.expandedDept && rawQuery.length > 0) {
+      ensureAllBranchesLoaded();
+      const index = buildSearchIndex();
+      const rankedAll = index
+        .map((it) => ({ item: it, score: rankSearchMatch(it, rawQuery, terms) }))
+        .filter((entry) => {
+          if (entry.score <= 0) return false;
+          if (state.type === "all") return true;
+          const ctxLow = entry.item.context.toLowerCase();
+          if (state.type === "pyqs") return ctxLow.includes("pyq") || entry.item.tag.toLowerCase().includes("pyq");
+          return !ctxLow.includes("pyq");
+        })
+        .sort((a, b) => b.score - a.score || a.item.title.localeCompare(b.item.title))
+        .map((entry) => entry.item);
+
+      recentSection.hidden = true;
+      recentSection.innerHTML = "";
+      if (rankedAll.length === 0) {
+        directoryRoot.innerHTML = "";
+        emptyState.hidden = false;
+        emptyTitle.textContent = "No matching notes or PYQs";
+        emptyText.textContent = `No files matched "${rawQuery}" across any branch.`;
+        emptyResetBtn.hidden = false;
+        resultsStatus.textContent = allDeptLoadingPromise ? "Searching all branches…" : "";
+      } else {
+        emptyState.hidden = true;
+        const rowsHtml = rankedAll
+          .map((it) => {
+            const routeHtml = renderRoutePillsHtml(it.routeParts, it.branch, it.semester);
+            const itemHtml = renderResourceItem(it.raw || it, rawQuery);
+            return `<div class="global-search-item"><div class="global-search-route">${routeHtml}</div><ul class="resource-list">${itemHtml}</ul></div>`;
+          })
+          .join("");
+        directoryRoot.innerHTML = `
+          <section class="semester-section global-search-section">
+            <div class="semester-header">
+              <h2 class="semester-title">All Branches</h2>
+            </div>
+            <div class="tree-root-wrap">${rowsHtml}</div>
+          </section>
+        `;
+        resultsStatus.textContent = allDeptLoadingPromise
+          ? `Found ${rankedAll.length} so far · checking remaining branches…`
+          : `Showing ${rankedAll.length} ${rankedAll.length === 1 ? "result" : "results"} across all branches`;
+      }
+      return;
+    }
+
     let totalVisiblePapers = 0;
     let totalVisibleNotes = 0;
     let totalVisiblePyqs = 0;
@@ -1154,7 +1207,6 @@
           <section class="semester-section" id="sem-${encodeURIComponent(semester.id)}">
             <div class="semester-header">
               <h2 class="semester-title">${escapeHtml(semester.title)}</h2>
-              <span class="semester-meta">${escapeHtml(semMetaParts.join(" · "))}</span>
             </div>
             <div class="tree-root-wrap">
               ${renderFolderNodeContentsHtml(tree, `sem:${semester.id}`, rawQuery, 0)}
@@ -1299,7 +1351,6 @@
           <section class="semester-section" id="sem-${encodeURIComponent(semester.id)}">
             <div class="semester-header">
               <h2 class="semester-title">${escapeHtml(semester.title)}</h2>
-              <span class="semester-meta">${paperCards.length} ${paperCards.length === 1 ? "Paper" : "Papers"}</span>
             </div>
             <div class="papers-list">
               ${paperCards.join("")}
@@ -1501,6 +1552,7 @@
   }
 
   function applyDirectoryPayload(payload) {
+    cacheDeptPayloadForSearch(department, payload);
     const incomingSemesters = normalizeSemesters(payload.semesters || []);
     const incomingDepts = Array.isArray(payload.departments)
       ? Array.from(
@@ -1591,6 +1643,7 @@
       const response = await fetch(url.toString(), {
         method: "GET",
         headers: { Accept: "application/json" },
+        cache: "no-store",
         credentials: "omit",
       });
 
@@ -3302,11 +3355,100 @@
   /* ---------- Google-Style Live Search Dropdown (Direct Preview on Click) ---------- */
   let searchDropdownActiveIdx = -1;
 
+  // Cross-branch search cache (for searching ALL branches seamlessly when no branch card is expanded)
+  const allDeptSearchCache = new Map();
+  let allDeptLoadingPromise = null;
+  let allDeptLoadedAt = 0;
+
+  function cacheDeptPayloadForSearch(deptName, payload) {
+    const key = String(deptName || "").trim().toUpperCase();
+    if (!key || !payload || typeof payload !== "object") return;
+    allDeptSearchCache.set(key, payload);
+  }
+
+  function seedSearchCacheFromLocalStorage() {
+    (state.departments || []).forEach((d) => {
+      const key = String(d || "").trim().toUpperCase();
+      if (!key || allDeptSearchCache.has(key)) return;
+      try {
+        const raw = localStorage.getItem(getDirCacheKey(key));
+        if (!raw) return;
+        const parsed = JSON.parse(raw);
+        if (parsed && parsed.payload) allDeptSearchCache.set(key, parsed.payload);
+      } catch {
+        // Ignore
+      }
+    });
+  }
+
+  function ensureAllBranchesLoaded() {
+    if (!state.isLiveMode || !Array.isArray(state.departments) || state.departments.length === 0) return;
+    seedSearchCacheFromLocalStorage();
+    const activeKey = String(department || "CSE").trim().toUpperCase();
+    allDeptSearchCache.set(activeKey, {
+      semesters: state.semesters,
+      recentlyUploaded: state.recentlyUploaded,
+      syllabus: state.syllabus,
+    });
+
+    const missing = state.departments
+      .map((d) => String(d || "").trim().toUpperCase())
+      .filter((d) => d && !allDeptSearchCache.has(d));
+    const stale = Date.now() - allDeptLoadedAt > 60 * 1000;
+    if (allDeptLoadingPromise || (missing.length === 0 && !stale)) return;
+
+    const toFetch = missing.length > 0 ? missing : state.departments.map((d) => String(d || "").trim().toUpperCase()).filter((d) => d && d !== activeKey);
+    if (toFetch.length === 0) return;
+
+    allDeptLoadingPromise = Promise.allSettled(
+      toFetch.map(async (d) => {
+        const url = new URL(apiEndpoint, window.location.origin);
+        url.searchParams.set("dept", d);
+        const resp = await fetch(url.toString(), { method: "GET", headers: { Accept: "application/json" }, credentials: "omit" });
+        if (!resp.ok) return;
+        const data = await resp.json().catch(() => null);
+        if (data && !data.error) {
+          cacheDeptPayloadForSearch(d, data);
+          try {
+            localStorage.setItem(getDirCacheKey(d), JSON.stringify({ payload: data, sig: computeDirectorySignature(data), cachedAt: Date.now() }));
+          } catch {
+            // Ignore quota
+          }
+        }
+      })
+    ).finally(() => {
+      allDeptLoadedAt = Date.now();
+      allDeptLoadingPromise = null;
+      if (state.query.trim() && !state.expandedDept) {
+        renderSearchDropdown();
+        render();
+      }
+    });
+  }
+
+  function renderRoutePillsHtml(routeParts, branchTag, semTag) {
+    const parts = Array.isArray(routeParts) && routeParts.length > 0
+      ? routeParts.filter(Boolean)
+      : [branchTag, semTag].filter(Boolean);
+    if (parts.length === 0) return "";
+    return parts
+      .map((part, idx) => {
+        if (idx === 0) {
+          return `<span class="meta-pill search-branch-pill">${escapeHtml(part)}</span>`;
+        }
+        if (idx === 1) {
+          return `<span class="meta-pill search-sem-pill">${escapeHtml(part)}</span>`;
+        }
+        return `<span class="search-route-sep" aria-hidden="true">›</span><span class="meta-pill search-route-pill">${escapeHtml(part)}</span>`;
+      })
+      .join("");
+  }
+
   function buildSearchIndex() {
     const items = [];
     const seen = new Set();
 
-    const addItem = (item, contextLabel, branchTag = "", semTag = "") => {
+    const addItem = (item, contextLabel, branchTag = "", semTag = "", routeParts = null) => {
       if (!item || typeof item !== "object") return;
       const safeUrl = sanitizeExternalUrl(item.url);
       if (!safeUrl) return;
@@ -3323,14 +3465,18 @@
         isTeachable && fileId
           ? `tutor.html?id=${encodeURIComponent(fileId)}&title=${encodeURIComponent(item.title || "Lecture Notes")}&format=${encodeURIComponent(fmt)}`
           : "";
-      const meta = [contextLabel, item.tag, fmt, item.size].filter(Boolean).join(" · ");
+      const route = Array.isArray(routeParts) && routeParts.length > 0
+        ? routeParts.filter(Boolean)
+        : [branchTag, semTag].filter(Boolean);
+      const meta = [item.size, fmt].filter(Boolean).join(" · ");
 
       items.push({
         fileId,
         title: String(item.title || "Untitled").trim(),
-        context: contextLabel,
+        context: `${contextLabel} ${route.join(" ")}`.trim(),
         branch: branchTag,
         semester: semTag,
+        routeParts: route,
         format: fmt,
         size: String(item.size || "").trim(),
         tag: String(item.tag || "").trim(),
@@ -3339,41 +3485,69 @@
         downloadUrl,
         teachUrl,
         meta,
+        raw: item,
       });
     };
 
     const walkTreeIndex = (node, branchTag, semTag, pathParts) => {
       if (!node) return;
-      const label = pathParts.filter(Boolean).join(" / ");
-      (node.files || []).forEach((it) => addItem(it, label || semTag, branchTag, semTag));
+      const cleanParts = pathParts.filter(Boolean);
+      const label = cleanParts.join(" / ");
+      const fullRoute = [branchTag, semTag, ...cleanParts];
+      (node.files || []).forEach((it) => addItem(it, label || semTag, branchTag, semTag, fullRoute));
       (node.folders || []).forEach((child) => {
-        walkTreeIndex(child, branchTag, semTag, [...pathParts, child.name]);
+        walkTreeIndex(child, branchTag, semTag, [...cleanParts, child.name]);
       });
     };
 
-    // Strictly scope search to the currently selected department!
-    const deptLabel = String(department || "CSE").trim().toUpperCase();
-    const deptPrefix = `${deptLabel}_`;
-    (state.semesters || []).forEach((sem, semIdx) => {
-      const shortSem = getShortSemLabel(sem.title, semIdx);
-      (sem.papers || []).forEach((paper) => {
-        const prefix = paper.code || sem.title || "";
-        (paper.notes || []).forEach((it) => addItem(it, `${prefix} · Notes`, deptLabel, shortSem));
-        (paper.pyqs || []).forEach((it) => addItem(it, `${prefix} · PYQs`, deptLabel, shortSem));
+    const indexBranchPayload = (deptLabel, payload) => {
+      if (!payload) return;
+      const deptUpper = String(deptLabel || "CSE").trim().toUpperCase();
+      const deptPrefix = `${deptUpper}_`;
+      (payload.semesters || []).forEach((sem, semIdx) => {
+        const shortSem = getShortSemLabel(sem.title, semIdx);
+        (sem.papers || []).forEach((paper) => {
+          const code = paper.code || sem.title || "";
+          const prefix = code || "";
+          (paper.notes || []).forEach((it) => addItem(it, `${prefix} Notes`, deptUpper, shortSem, [deptUpper, shortSem, code, "Notes"]));
+          (paper.pyqs || []).forEach((it) => addItem(it, `${prefix} PYQs`, deptUpper, shortSem, [deptUpper, shortSem, code, "PYQs"]));
+        });
+        if (sem.tree) {
+          walkTreeIndex(sem.tree, deptUpper, shortSem, []);
+        }
       });
-      // Also index ANY custom nested folders inside sem.tree!
-      if (sem.tree) {
-        walkTreeIndex(sem.tree, deptLabel, shortSem, []);
-      }
-    });
-    (state.recentlyUploaded || []).forEach((it) => {
-      const titleUpper = String((it && it.title) || "").trim().toUpperCase();
-      if (titleUpper.startsWith(deptPrefix) || state.departments.length <= 1) {
-        addItem(it, "Recently Uploaded", deptLabel, "Recent");
-      }
-    });
-    if (state.departments.length <= 1) {
-      (state.syllabus || []).forEach((it) => addItem(it, "Syllabus", "ALL", "Syllabus"));
+      (payload.recentlyUploaded || []).forEach((it) => {
+        const titleUpper = String((it && it.title) || "").trim().toUpperCase();
+        if (titleUpper.startsWith(deptPrefix) || !state.departments.length || state.departments.length <= 1) {
+          addItem(it, "Recently Uploaded", deptUpper, "Recent", [deptUpper, "Recent"]);
+        }
+      });
+    };
+
+    // If a branch card IS expanded -> scope strictly to that branch.
+    // If NO branch card is expanded -> search engine across ALL branches!
+    if (state.expandedDept) {
+      indexBranchPayload(state.expandedDept, {
+        semesters: state.semesters,
+        recentlyUploaded: state.recentlyUploaded,
+        syllabus: state.syllabus,
+      });
+    } else {
+      seedSearchCacheFromLocalStorage();
+      const activeKey = String(department || "CSE").trim().toUpperCase();
+      allDeptSearchCache.set(activeKey, {
+        semesters: state.semesters,
+        recentlyUploaded: state.recentlyUploaded,
+        syllabus: state.syllabus,
+      });
+      const deptList = state.departments.length > 0 ? state.departments : [activeKey];
+      deptList.forEach((d) => {
+        const key = String(d || "").trim().toUpperCase();
+        if (allDeptSearchCache.has(key)) {
+          indexBranchPayload(key, allDeptSearchCache.get(key));
+        }
+      });
+      (state.syllabus || []).forEach((it) => addItem(it, "Syllabus", "ALL", "Syllabus", ["ALL", "Syllabus"]));
     }
 
     return items;
@@ -3466,9 +3640,8 @@
             <span class="search-dropdown-info">
               <span class="search-dropdown-title">${highlightText(it.title, rawQuery)}</span>
               <span class="search-dropdown-pills">
-                ${it.branch ? `<span class="meta-pill search-branch-pill">${escapeHtml(it.branch)}</span>` : ""}
-                ${it.semester ? `<span class="meta-pill search-sem-pill">${escapeHtml(it.semester)}</span>` : ""}
-                <span class="search-dropdown-meta">${escapeHtml(it.meta)}</span>
+                ${renderRoutePillsHtml(it.routeParts, it.branch, it.semester)}
+                ${it.meta ? `<span class="search-dropdown-meta">${escapeHtml(it.meta)}</span>` : ""}
               </span>
             </span>
             <span class="search-dropdown-action">${it.previewUrl ? "Preview" : "Open"}</span>
@@ -3496,11 +3669,17 @@
 
   searchInput.addEventListener("input", (event) => {
     state.query = event.target.value;
+    if (!state.expandedDept && state.query.trim()) {
+      ensureAllBranchesLoaded();
+    }
     render();
     renderSearchDropdown();
   });
 
   searchInput.addEventListener("focus", () => {
+    if (!state.expandedDept) {
+      ensureAllBranchesLoaded();
+    }
     if (state.query.trim()) renderSearchDropdown();
   });
 
