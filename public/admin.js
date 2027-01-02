@@ -26,8 +26,33 @@
   })();
 
   let deferredInstallPrompt = null;
+  let installPromptWaiters = [];
   let adminUrlMasked = false;
   let pendingUploadSeq = 0;
+
+  function resolveInstallPromptWaiters(evt) {
+    if (installPromptWaiters.length === 0) return;
+    const waiters = installPromptWaiters.splice(0, installPromptWaiters.length);
+    waiters.forEach((fn) => fn(evt));
+  }
+
+  function waitForInstallPrompt(timeoutMs = 2500) {
+    if (deferredInstallPrompt) return Promise.resolve(deferredInstallPrompt);
+    return new Promise((resolve) => {
+      let done = false;
+      const timer = setTimeout(() => {
+        if (done) return;
+        done = true;
+        resolve(deferredInstallPrompt);
+      }, timeoutMs);
+      installPromptWaiters.push((evt) => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        resolve(evt || deferredInstallPrompt);
+      });
+    });
+  }
 
   const PDFJS_URL = "https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.min.js";
   const PDFJS_WORKER_URL = "https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.worker.min.js";
@@ -302,13 +327,24 @@
     el("userEmailLabel").textContent = state.user.email;
     const avatarImg = el("userAvatarImg");
     const avatarFallback = el("userAvatarFallback");
+    const initialChar = (state.user.displayName || state.user.email || "A").charAt(0).toUpperCase();
+    avatarFallback.textContent = initialChar;
     if (state.user.pictureUrl) {
+      avatarImg.referrerPolicy = "no-referrer";
+      avatarImg.decoding = "async";
+      avatarImg.onerror = () => {
+        avatarImg.hidden = true;
+        avatarFallback.hidden = false;
+      };
+      avatarImg.onload = () => {
+        avatarImg.hidden = false;
+        avatarFallback.hidden = true;
+      };
       avatarImg.src = state.user.pictureUrl;
       avatarImg.hidden = false;
       avatarFallback.hidden = true;
     } else {
       avatarImg.hidden = true;
-      avatarFallback.textContent = (state.user.displayName || state.user.email || "A").charAt(0).toUpperCase();
       avatarFallback.hidden = false;
     }
 
@@ -459,33 +495,38 @@
   function initAdminPwaAndMasking() {
     if ("serviceWorker" in navigator) {
       navigator.serviceWorker
-        .register("/admin-sw.js", { scope: "/vegetable" })
+        .register("/admin-sw.js", { scope: "/vegetable/" })
         .catch(() => {});
     }
 
     window.addEventListener("beforeinstallprompt", (e) => {
       e.preventDefault();
       deferredInstallPrompt = e;
-      // Now that Chromium captured the /vegetable install prompt, mask visible URL to "/"
-      maskAdminUrlToRoot();
+      resolveInstallPromptWaiters(e);
+      // Keep the visible URL at /vegetable/ while installing so browsers target the
+      // Admin Console manifest (NOT the already-installed main site at "/").
       maybeShowAdminInstallPrompt();
     });
 
     window.addEventListener("appinstalled", () => {
       deferredInstallPrompt = null;
+      resolveInstallPromptWaiters(null);
       try {
         localStorage.setItem(ADMIN_INSTALLED_KEY, "1");
       } catch {
         // Ignore
       }
       closeModal("adminInstallModal");
+      maskAdminUrlToRoot();
       showToast("UIT Admin Console installed!");
     });
 
-    // Fallback: mask visible URL to "/" shortly after load on browsers that don't fire beforeinstallprompt
-    setTimeout(() => {
-      if (!adminUrlMasked) maskAdminUrlToRoot();
-    }, 1500);
+    // Only mask the visible URL to "/" AFTER the separate Admin Console app is installed
+    // (or when already running inside standalone mode). Masking before install caused
+    // Chrome/Android to open the already-installed main app instead of installing UIT Admin.
+    if (isAdminAppInstalled()) {
+      maskAdminUrlToRoot();
+    }
 
     const dismissBtn = el("adminInstallDismissBtn");
     const closeBtn = el("adminInstallCloseBtn");
@@ -494,11 +535,23 @@
     if (closeBtn) closeBtn.addEventListener("click", dismissAdminInstallForSession);
     if (installBtn) {
       installBtn.addEventListener("click", async () => {
-        if (deferredInstallPrompt) {
+        const fallback = el("adminInstallFallbackBox");
+        if (fallback) fallback.hidden = true;
+
+        let promptEvent = deferredInstallPrompt;
+        if (!promptEvent) {
+          installBtn.disabled = true;
+          installBtn.textContent = "Preparing…";
+          promptEvent = await waitForInstallPrompt(2500);
+          installBtn.disabled = false;
+          installBtn.textContent = "Install App";
+        }
+
+        if (promptEvent) {
           installBtn.disabled = true;
           try {
-            deferredInstallPrompt.prompt();
-            const choice = await deferredInstallPrompt.userChoice;
+            await promptEvent.prompt();
+            const choice = await promptEvent.userChoice;
             if (choice && choice.outcome === "accepted") {
               try {
                 localStorage.setItem(ADMIN_INSTALLED_KEY, "1");
@@ -506,6 +559,7 @@
                 // Ignore
               }
               closeModal("adminInstallModal");
+              maskAdminUrlToRoot();
             } else {
               dismissAdminInstallForSession();
             }
@@ -514,16 +568,17 @@
           } finally {
             deferredInstallPrompt = null;
             installBtn.disabled = false;
+            installBtn.textContent = "Install App";
           }
           return;
         }
-        // Manual fallback instructions for iOS Safari or browsers without native prompt trigger
-        const fallback = el("adminInstallFallbackBox");
+        // Only reached when the browser genuinely withholds native install prompt
+        // (e.g. iOS Safari, or Android Chrome matching the already-installed root "/" app scope).
         if (fallback) {
           const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent || "");
           fallback.textContent = isIOS
-            ? "On iPhone/iPad Safari: tap Share → Add to Home Screen while on the Admin Console."
-            : "Open your browser menu (⋮) and choose 'Install app' or 'Add to Home screen' to install UIT Admin separately.";
+            ? "iPhone/iPad Safari does not allow auto-install buttons. Tap Share → Add to Home Screen while on /vegetable/."
+            : "Your browser blocked auto-install because the main app is installed on this same domain (scope '/'). Tap the browser menu (⋮) → Install / Add to Home screen, or ask me to give Admin Console its own separate subdomain for 1-tap auto-install.";
           fallback.hidden = false;
         }
       });
@@ -2428,19 +2483,21 @@
       const card = node("div", `admin-user-card${u.isActive ? "" : " is-inactive"}`);
       const left = node("div", "admin-user-card-left");
 
+      const initialChar = (u.displayName || u.email || "A").charAt(0).toUpperCase();
+      const makeFallback = () => node("span", "admin-user-card-avatar admin-avatar-fallback", initialChar);
       if (u.pictureUrl) {
         const img = node("img", "admin-user-card-avatar");
-        img.src = u.pictureUrl;
+        img.referrerPolicy = "no-referrer";
+        img.decoding = "async";
+        img.loading = "lazy";
         img.alt = "";
+        img.onerror = () => {
+          img.replaceWith(makeFallback());
+        };
+        img.src = u.pictureUrl;
         left.appendChild(img);
       } else {
-        left.appendChild(
-          node(
-            "span",
-            "admin-user-card-avatar admin-avatar-fallback",
-            (u.displayName || u.email || "A").charAt(0).toUpperCase()
-          )
-        );
+        left.appendChild(makeFallback());
       }
 
       const info = node("div", "");

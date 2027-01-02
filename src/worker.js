@@ -279,8 +279,8 @@ async function handleWorkerRequest(request, env, ctx) {
       });
     }
 
-    if (path === "/vegetable/") {
-      return Response.redirect(`${url.origin}/vegetable`, 302);
+    if (path === "/vegetable") {
+      return Response.redirect(`${url.origin}/vegetable/`, 302);
     }
 
     if (path === "/admin-manifest.webmanifest") {
@@ -300,7 +300,7 @@ async function handleWorkerRequest(request, env, ctx) {
       const swResp = await env.ASSETS.fetch(request);
       const swHeaders = new Headers(swResp.headers);
       swHeaders.set("Content-Type", "application/javascript; charset=utf-8");
-      swHeaders.set("Service-Worker-Allowed", "/vegetable");
+      swHeaders.set("Service-Worker-Allowed", "/vegetable/");
       swHeaders.set("Cache-Control", "no-store");
       swHeaders.set("X-Robots-Tag", "noindex, noarchive, nosnippet, noai, noimageai");
       return new Response(swResp.body, {
@@ -310,7 +310,7 @@ async function handleWorkerRequest(request, env, ctx) {
       });
     }
 
-    if (path === "/vegetable") {
+    if (path === "/vegetable/") {
       // Serve public/admin.html strictly at /vegetable with HTTP 200
       let adminResp = await env.ASSETS.fetch(
         new Request(`${url.origin}/admin`, { method: request.method, headers: request.headers })
@@ -329,7 +329,7 @@ async function handleWorkerRequest(request, env, ctx) {
       adminHeaders.set("Cross-Origin-Opener-Policy", "same-origin-allow-popups");
       adminHeaders.set(
         "Content-Security-Policy",
-        "default-src 'self'; script-src 'self' https://accounts.google.com https://cdn.jsdelivr.net; style-src 'self' 'unsafe-inline' https://accounts.google.com; font-src 'self'; img-src 'self' data: blob: https://lh3.googleusercontent.com; connect-src 'self' https://accounts.google.com https://www.googleapis.com https://cdn.jsdelivr.net; frame-src https://accounts.google.com https://drive.google.com https://docs.google.com; manifest-src 'self'; worker-src 'self' blob: https://cdn.jsdelivr.net; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'; upgrade-insecure-requests"
+        "default-src 'self'; script-src 'self' https://accounts.google.com https://cdn.jsdelivr.net; style-src 'self' 'unsafe-inline' https://accounts.google.com; font-src 'self'; img-src 'self' data: blob: https://*.googleusercontent.com; connect-src 'self' https://accounts.google.com https://www.googleapis.com https://cdn.jsdelivr.net; frame-src https://accounts.google.com https://drive.google.com https://docs.google.com; manifest-src 'self'; worker-src 'self' blob: https://cdn.jsdelivr.net; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'; upgrade-insecure-requests"
       );
       return new Response(adminResp.body, {
         status: adminResp.status,

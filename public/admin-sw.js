@@ -18,6 +18,12 @@ self.addEventListener("activate", (event) => {
 
 self.addEventListener("fetch", (event) => {
   // Pure network pass-through — never serve stale or cached admin responses.
+  // Skip cross-origin requests (Google avatars, Drive previews, GSI) so the browser handles them natively.
   if (event.request.method !== "GET") return;
+  try {
+    if (new URL(event.request.url).origin !== self.location.origin) return;
+  } catch {
+    return;
+  }
   event.respondWith(fetch(event.request));
 });
