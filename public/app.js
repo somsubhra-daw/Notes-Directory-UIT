@@ -142,8 +142,7 @@
   const installBanner = document.getElementById("installBanner");
   const installDesc = document.getElementById("installDesc");
   const installAppBtn = document.getElementById("installAppBtn");
-  const settingsInstallRow = document.getElementById("settingsInstallRow");
-  const settingsInstallBtn = document.getElementById("settingsInstallBtn");
+  const heroInstallBtn = document.getElementById("heroInstallBtn");
   const dismissInstallBtn = document.getElementById("dismissInstallBtn");
   const laterInstallBtn = document.getElementById("laterInstallBtn");
 
@@ -3523,7 +3522,7 @@
       // Ignore storage errors
     }
     if (installBanner) installBanner.hidden = true;
-    if (settingsInstallRow) settingsInstallRow.hidden = true;
+    if (heroInstallBtn) heroInstallBtn.hidden = true;
   }
 
   function dismissInstallPrompt() {
@@ -3575,7 +3574,7 @@
     }
 
     if (isAlreadyInstalled()) {
-      if (settingsInstallRow) settingsInstallRow.hidden = true;
+      if (heroInstallBtn) heroInstallBtn.hidden = true;
       return;
     }
 
@@ -3624,11 +3623,8 @@
   if (installAppBtn) {
     installAppBtn.addEventListener("click", triggerMainInstall);
   }
-  if (settingsInstallBtn) {
-    settingsInstallBtn.addEventListener("click", () => {
-      if (typeof closeSettingsMenu === "function") closeSettingsMenu();
-      triggerMainInstall();
-    });
+  if (heroInstallBtn) {
+    heroInstallBtn.addEventListener("click", triggerMainInstall);
   }
 
   if (dismissInstallBtn) dismissInstallBtn.addEventListener("click", dismissInstallPrompt);
