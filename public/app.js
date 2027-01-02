@@ -610,12 +610,18 @@
     }
   }
 
+  let lastDeptCardsSig = "";
+  let dirLoadSeq = 0;
+
   function renderDepartmentCards() {
     if (!deptCardsSection || !deptCardsGrid) return;
     const depts = state.departments.filter(Boolean);
     if (depts.length === 0) {
-      deptCardsSection.hidden = true;
-      deptCardsGrid.innerHTML = "";
+      if (lastDeptCardsSig !== "__empty__") {
+        deptCardsSection.hidden = true;
+        deptCardsGrid.innerHTML = "";
+        lastDeptCardsSig = "__empty__";
+      }
       syncSearchPlaceholder();
       return;
     }
@@ -623,12 +629,18 @@
     deptCardsSection.hidden = false;
     syncSearchPlaceholder();
 
+    const activeUpper = String(department || "").trim().toUpperCase();
+    const expandedUpper = String(state.expandedDept || "").trim().toUpperCase();
+    const semSig = state.semesters.map((s) => `${s.id}:${s.title}`).join(",");
+    const nextSig = `${depts.join("|")}::${activeUpper}::${expandedUpper}::${state.deptSwitching ? 1 : 0}::${state.selectedSemesterId}::${semSig}`;
+    // Skip rebuilding DOM when branch/semester button state has NOT changed (eliminates flicker & animation glitches!)
+    if (nextSig === lastDeptCardsSig) return;
+    lastDeptCardsSig = nextSig;
+
     deptCardsGrid.innerHTML = depts
       .map((deptName) => {
-        const isActive = deptName.toUpperCase() === department.toUpperCase();
-        const isExpanded =
-          state.expandedDept &&
-          state.expandedDept.toUpperCase() === deptName.toUpperCase();
+        const isActive = deptName.toUpperCase() === activeUpper;
+        const isExpanded = Boolean(expandedUpper) && expandedUpper === deptName.toUpperCase();
 
         let bodyHtml = "";
         if (isExpanded) {
@@ -682,13 +694,17 @@
       .join("");
   }
 
+  let switchSeq = 0;
+
   async function switchDepartment(targetDept) {
     const cleanTarget = String(targetDept || "").trim();
     if (!cleanTarget) return;
 
-    const alreadyActive = cleanTarget.toUpperCase() === department.toUpperCase();
+    const mySwitch = ++switchSeq;
+    const targetUpper = cleanTarget.toUpperCase();
+    const alreadyActive = targetUpper === department.toUpperCase();
     const alreadyExpanded =
-      state.expandedDept && state.expandedDept.toUpperCase() === cleanTarget.toUpperCase();
+      state.expandedDept && state.expandedDept.toUpperCase() === targetUpper;
 
     // Clicking the currently expanded active department card collapses it -> global multi-branch search!
     if (alreadyActive && alreadyExpanded) {
@@ -714,12 +730,30 @@
     state.selectedSemesterId = "";
     state.expandedKey = "";
     state.expandedTreePaths.clear();
-    state.deptSwitching = true;
     state.error = "";
     lastDirSignature = "";
+
+    // Instant 0ms semester load from memory cache or localStorage!
+    seedSearchCacheFromLocalStorage();
+    const warmPayload = allDeptSearchCache.get(targetUpper);
+    if (warmPayload && Array.isArray(warmPayload.semesters)) {
+      applyDirectoryPayload(warmPayload);
+      lastDirSignature = computeDirectorySignature(warmPayload);
+      state.loading = false;
+      state.deptSwitching = false;
+      render();
+      // Quietly revalidate in background without flashing loading state
+      await loadDirectory({ forceRefresh: false, silent: true });
+      if (mySwitch !== switchSeq) return;
+      if (state.query.trim()) renderSearchDropdown();
+      return;
+    }
+
+    state.deptSwitching = true;
     renderDepartmentCards();
 
     await loadDirectory({ forceRefresh: false, silent: false });
+    if (mySwitch !== switchSeq) return;
     state.deptSwitching = false;
 
     // Double-check client-side: if a switched department turned out empty, remove it cleanly!
@@ -734,6 +768,7 @@
         state.expandedDept = "";
         department = fallback;
         await loadDirectory({ forceRefresh: false, silent: false });
+        if (mySwitch !== switchSeq) return;
       }
     }
 
@@ -907,22 +942,70 @@
     `;
   }
 
+  function matchesBranchUnorganisedItem(item, targetDept) {
+    const targetUpper = String(targetDept || "CSE").trim().toUpperCase();
+    const title = String((item && item.title) || "").trim();
+    const tag = String((item && item.tag) || "").trim();
+    const combinedUpper = `${title} ${tag}`.toUpperCase();
+    const branchList = Array.isArray(state.departments) && state.departments.length > 0
+      ? state.departments.map((d) => String(d || "").trim().toUpperCase()).filter(Boolean)
+      : ["CSE", "IT", "AEIE", "CE", "EE", "ECE"];
+
+    // Match explicit branch prefix like "AEIE__file", "IT_file", "EE - file", or tag containing branch code
+    for (const b of branchList) {
+      const prefixRe = new RegExp(`^${escapeRegExp(b)}(?:__|_|\\s*-\\s*|\\s+|$)`);
+      if (prefixRe.test(title.toUpperCase())) {
+        return b === targetUpper;
+      }
+    }
+    // Check tag fallback if title has no prefix
+    for (const b of branchList) {
+      if (new RegExp(`\\b${escapeRegExp(b)}\\b`).test(tag.toUpperCase())) {
+        return b === targetUpper;
+      }
+    }
+    // Unprefixed legacy uploads belong to the default CSE branch
+    return targetUpper === "CSE" || combinedUpper.length === 0;
+  }
+
   function getLatestFiveDirectoryFiles() {
     const seen = new Set();
-    state.recentlyUploaded.forEach((it) => {
+    const branchUnorg = (state.recentlyUploaded || []).filter((it) =>
+      matchesBranchUnorganisedItem(it, department)
+    );
+    branchUnorg.forEach((it) => {
       const k = (it && (it.fileId || it.url)) || "";
       if (k) seen.add(k);
     });
 
     const pool = [];
-    state.semesters.forEach((semester) => {
+    const walkLatestTree = (node, semTitle, pathParts) => {
+      if (!node) return;
+      const cleanParts = pathParts.filter(Boolean);
+      (node.files || []).forEach((item) => {
+        const key = (item && (item.fileId || item.url)) || "";
+        if (!key || seen.has(key)) return;
+        seen.add(key);
+        const contextTag = [semTitle, ...cleanParts].filter(Boolean).join(" › ");
+        pool.push({
+          ...item,
+          tag: item.tag ? `${contextTag} · ${item.tag}` : contextTag,
+        });
+      });
+      (node.folders || []).forEach((child) => {
+        walkLatestTree(child, semTitle, [...cleanParts, child.name]);
+      });
+    };
+
+    (state.semesters || []).forEach((semester, semIdx) => {
+      const shortSem = getShortSemLabel(semester.title, semIdx);
       (semester.papers || []).forEach((paper) => {
         const pushList = (list, kindLabel) => {
           (list || []).forEach((item) => {
             const key = item.fileId || item.url || "";
             if (!key || seen.has(key)) return;
             seen.add(key);
-            const contextTag = [paper.code, kindLabel].filter(Boolean).join(" · ");
+            const contextTag = [shortSem, paper.code, kindLabel].filter(Boolean).join(" › ");
             pool.push({
               ...item,
               tag: item.tag ? `${contextTag} · ${item.tag}` : contextTag,
@@ -932,16 +1015,10 @@
         pushList(paper.notes, "Notes");
         pushList(paper.pyqs, "PYQs");
       });
-    });
-
-    (state.syllabus || []).forEach((item) => {
-      const key = item.fileId || item.url || "";
-      if (!key || seen.has(key)) return;
-      seen.add(key);
-      pool.push({
-        ...item,
-        tag: item.tag ? `Syllabus · ${item.tag}` : "Syllabus",
-      });
+      // Also walk custom recursive folder trees so nested files appear in Latest 5 uploaded for EVERY branch!
+      if (semester.tree) {
+        walkLatestTree(semester.tree, shortSem, []);
+      }
     });
 
     pool.sort((a, b) => (b.updatedAt || "").localeCompare(a.updatedAt || ""));
@@ -955,10 +1032,13 @@
       return 0;
     }
 
-    const matchedUnorganised = state.recentlyUploaded.filter((item) => {
+    const branchUnorganised = (state.recentlyUploaded || []).filter((item) =>
+      matchesBranchUnorganisedItem(item, department)
+    );
+    const matchedUnorganised = branchUnorganised.filter((item) => {
       if (!terms.length) return true;
       return matchesAllTerms(
-        `recently uploaded unorganised ${item.title} ${item.tag || ""} ${item.format || ""}`,
+        `recently uploaded unorganised ${department} ${item.title} ${item.tag || ""} ${item.format || ""}`,
         terms
       );
     });
@@ -967,12 +1047,12 @@
     const matchedLatest = latestFiveAll.filter((item) => {
       if (!terms.length) return true;
       return matchesAllTerms(
-        `recently uploaded latest ${item.title} ${item.tag || ""} ${item.format || ""}`,
+        `recently uploaded latest ${department} ${item.title} ${item.tag || ""} ${item.format || ""}`,
         terms
       );
     });
 
-    // Auto-hide the entire Recently Uploaded section (and shortcut pill) whenever no files exist!
+    // Auto-hide the entire Recently Uploaded section (and shortcut pill) whenever no files exist for this branch!
     const hasAnyRecent = matchedUnorganised.length > 0 || matchedLatest.length > 0;
     const recentShortcutBtn = document.querySelector('[data-explore="recent"]');
     if (recentShortcutBtn && !terms.length) {
@@ -1012,13 +1092,14 @@
         : "";
 
     const totalBadgeCount = matchedUnorganised.length + matchedLatest.length;
+    const deptLabel = String(department || "CSE").trim().toUpperCase();
 
     recentSection.hidden = false;
     recentSection.innerHTML = `
       <div class="recent-card">
         <div class="recent-header">
           <div class="recent-title-group">
-            <h2 class="recent-title">Recently Uploaded</h2>
+            <h2 class="recent-title">Recently Uploaded · ${escapeHtml(deptLabel)}</h2>
             ${totalBadgeCount > 0 ? `<span class="subsection-count">${totalBadgeCount}</span>` : ""}
           </div>
           <button type="button" class="refresh-btn" data-open-upload="true">
@@ -1605,6 +1686,10 @@
   }
 
   async function loadDirectory({ forceRefresh = false, silent = false } = {}) {
+    const reqDept = department;
+    const reqDeptUpper = String(reqDept || "CSE").trim().toUpperCase();
+    const reqSeq = ++dirLoadSeq;
+
     // Tier 0: Render instantly from localStorage on initial load (zero skeleton flash!)
     let hadCachedData = false;
     if (!forceRefresh && !silent) {
@@ -1635,7 +1720,7 @@
 
     try {
       const url = new URL(apiEndpoint, window.location.origin);
-      url.searchParams.set("dept", department);
+      url.searchParams.set("dept", reqDept);
       if (forceRefresh) {
         url.searchParams.set("refresh", "1");
       }
@@ -1648,6 +1733,9 @@
       });
 
       const payload = await response.json().catch(() => null);
+      if (reqSeq !== dirLoadSeq || reqDeptUpper !== String(department || "CSE").trim().toUpperCase()) {
+        return;
+      }
 
       if (!response.ok) {
         throw new Error(
@@ -1667,6 +1755,7 @@
       state.syncing = false;
       state.error = "";
 
+      cacheDeptPayloadForSearch(reqDeptUpper, payload);
       if (changed || forceRefresh) {
         lastDirSignature = newSig;
         applyDirectoryPayload(payload);
@@ -1681,11 +1770,18 @@
         }
       }
 
+      // Warm-cache all other branches quietly in the background so switching branches
+      // and expanding semester buttons is ALWAYS instantaneous (0ms)!
+      if (state.isLiveMode && state.departments.length > 1) {
+        setTimeout(() => ensureAllBranchesLoaded(), 150);
+      }
+
       // Only show toast on explicit manual Refresh button click
       if (forceRefresh) {
         showToast("Directory refreshed.");
       }
     } catch (err) {
+      if (reqSeq !== dirLoadSeq) return;
       state.loading = false;
       state.syncing = false;
       if (hadCachedData || silent || state.semesters.length > 0) {
