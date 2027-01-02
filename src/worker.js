@@ -4465,6 +4465,50 @@ async function handleAdminApiRequest(request, env, ctx, reqUrl) {
     });
   }
 
+  // Super Admin ONLY: Compact Drive account quota + NOTES DIRECTORY folder size breakdown (30-min Edge cache)
+  if (path === "/api/admin/storage" && method === "GET") {
+    if (user.role !== "super_admin") return jsonError("Super Admin access required.", 403);
+    const bypass = reqUrl.searchParams.get("refresh") === "1";
+    const edgeCache = caches.default;
+    const cacheKey = new Request(`${reqUrl.origin}/__admin_storage_cache_v1`, { method: "GET" });
+
+    if (!bypass) {
+      try {
+        const hit = await edgeCache.match(cacheKey);
+        if (hit) {
+          const cached = await hit.json();
+          if (cached && cached.ok) return jsonOk(cached);
+        }
+      } catch {
+        // Fall through to Apps Script
+      }
+    }
+
+    const res = await callAdminAppsScript(env, { action: "admin_get_storage" });
+    if (res.error) return jsonError(res.error, res.status);
+
+    const payload = {
+      ok: true,
+      account: res.data.account || { usedBytes: 0, limitBytes: 0 },
+      directory: res.data.directory || { name: "NOTES DIRECTORY", totalBytes: 0, totalFiles: 0, branches: [], partial: false },
+      measuredAt: res.data.measuredAt || new Date().toISOString(),
+    };
+
+    const putPromise = edgeCache
+      .put(
+        cacheKey,
+        new Response(JSON.stringify(payload), {
+          headers: {
+            "Content-Type": "application/json",
+            "Cache-Control": "public, max-age=1800",
+          },
+        })
+      )
+      .catch(() => {});
+    if (ctx && typeof ctx.waitUntil === "function") ctx.waitUntil(putPromise);
+    return jsonOk(payload);
+  }
+
   // 6. Drive Folder & File Management (both Super Admin & scoped Admin)
   if (path === "/api/admin/folders/root" && method === "GET") {
     const bypass = reqUrl.searchParams.get("refresh") === "1";

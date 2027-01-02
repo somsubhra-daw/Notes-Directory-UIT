@@ -143,7 +143,8 @@
     const num = Number(bytes) || 0;
     if (num < 1024) return `${num} B`;
     if (num < 1024 * 1024) return `${Math.round(num / 1024)} KB`;
-    return `${(num / (1024 * 1024)).toFixed(1)} MB`;
+    if (num < 1024 * 1024 * 1024) return `${(num / (1024 * 1024)).toFixed(1)} MB`;
+    return `${(num / (1024 * 1024 * 1024)).toFixed(2)} GB`;
   }
 
   async function api(path, options = {}) {
@@ -357,7 +358,12 @@
 
     el("usersTabBtn").hidden = !isSuper;
     el("auditTabBtn").hidden = !isSuper;
+    el("superStorageStrip").hidden = !isSuper;
     switchTab("drive");
+
+    if (isSuper) {
+      loadSuperStorageStats();
+    }
 
     const initialFolder = INITIAL_FOLDER_PARAM;
     if (initialFolder) {
@@ -391,6 +397,8 @@
     state.folders = [];
     state.files = [];
     state.miniPermFolders = [];
+    const strip = el("superStorageStrip");
+    if (strip) strip.hidden = true;
     renderAuthGate();
     showToast("Signed out.");
   });
@@ -696,6 +704,31 @@
     }
   }
 
+  function isSameFolderListing(prevData, nextData) {
+    if (!prevData || !nextData) return false;
+    const prevFolders = Array.isArray(prevData.folders) ? prevData.folders : [];
+    const nextFolders = Array.isArray(nextData.folders) ? nextData.folders : [];
+    if (prevFolders.length !== nextFolders.length) return false;
+    for (let i = 0; i < prevFolders.length; i++) {
+      const a = prevFolders[i] || {};
+      const b = nextFolders[i] || {};
+      if (a.id !== b.id || a.name !== b.name || a.description !== b.description || Boolean(a.owned) !== Boolean(b.owned)) {
+        return false;
+      }
+    }
+    const prevFiles = Array.isArray(prevData.files) ? prevData.files : [];
+    const nextFiles = Array.isArray(nextData.files) ? nextData.files : [];
+    if (prevFiles.length !== nextFiles.length) return false;
+    for (let i = 0; i < prevFiles.length; i++) {
+      const a = prevFiles[i] || {};
+      const b = nextFiles[i] || {};
+      if (a.id !== b.id || a.name !== b.name || a.size !== b.size || Boolean(a.owned) !== Boolean(b.owned)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
   function fetchFolderCached(folderId, { force = false } = {}) {
     const key = folderId || ROOT_CACHE_KEY;
     const scopedKey = cacheKeyForCurrentUser(key);
@@ -718,35 +751,34 @@
   }
 
   function prefetchFolder(folderId) {
-    if (!folderId || readFolderCache(folderId) || inFlightFolders.has(folderId)) return;
+    if (!folderId) return;
+    const scopedKey = cacheKeyForCurrentUser(folderId);
+    if (readFolderCache(folderId) || inFlightFolders.has(scopedKey)) return;
     fetchFolderCached(folderId).catch(() => {});
   }
 
-  // Eagerly warm-cache visible subfolders (max 6, concurrency 3) right after a folder opens
-  // so clicking ANY subfolder feels genuinely instantaneous (0ms)!
+  // Gently warm-cache visible subfolders (delayed 600ms, concurrency 1, max 4) so we NEVER
+  // starve Apps Script when the user clicks a semester folder right after opening a branch!
   let warmQueueId = 0;
+  let warmTimer = null;
   function warmPrefetchVisibleFolders(folders) {
+    clearTimeout(warmTimer);
     if (!Array.isArray(folders) || folders.length === 0) return;
     const myRun = ++warmQueueId;
-    const targets = folders
-      .map((f) => f && f.id)
-      .filter((id) => id && !readFolderCache(id) && !inFlightFolders.has(id))
-      .slice(0, 6);
-    if (targets.length === 0) return;
-
-    let idx = 0;
-    const worker = async () => {
-      while (idx < targets.length && myRun === warmQueueId) {
-        const fid = targets[idx++];
+    const ownerFolderId = state.currentFolderId;
+    warmTimer = setTimeout(async () => {
+      if (myRun !== warmQueueId || state.currentFolderId !== ownerFolderId) return;
+      const targets = folders
+        .map((f) => f && f.id)
+        .filter((id) => id && !readFolderCache(id) && !inFlightFolders.has(cacheKeyForCurrentUser(id)))
+        .slice(0, 4);
+      for (const fid of targets) {
+        if (myRun !== warmQueueId || state.currentFolderId !== ownerFolderId) return;
         if (!readFolderCache(fid)) {
           await fetchFolderCached(fid).catch(() => {});
         }
       }
-    };
-    const count = Math.min(3, targets.length);
-    for (let i = 0; i < count; i++) {
-      worker();
-    }
+    }, 600);
   }
 
   function applyRootData(data) {
@@ -795,32 +827,49 @@
     warmPrefetchVisibleFolders(state.folders);
   }
 
+  let openingFolderId = null;
+
   async function loadRootFolders({ force = false, fromPopstate = false } = {}) {
     const mySeq = ++navSeq;
+    openingFolderId = ROOT_CACHE_KEY;
     if (!fromPopstate) {
       pushFolderHistory(null, { replace: !state.currentFolderId });
     }
     const cached = !force ? readFolderCache(ROOT_CACHE_KEY) : null;
     if (cached) {
+      openingFolderId = null;
       applyRootData(cached.data);
-      if (Date.now() - cached.ts > 45000) {
+      if (Date.now() - cached.ts > 90000) {
         fetchFolderCached(null, { force: false })
           .then((fresh) => {
-            if (mySeq === navSeq && state.currentFolderId === null) applyRootData(fresh);
+            if (mySeq === navSeq && state.currentFolderId === null && !isSameFolderListing(cached.data, fresh)) {
+              applyRootData(fresh);
+            }
           })
           .catch(() => {});
       }
       return;
     }
 
+    const prevState = { folders: state.folders, files: state.files, currentFolderId: state.currentFolderId };
     state.currentFolderId = null;
     setDriveStatus("");
     renderFolderSkeletons(4);
     try {
       const data = await fetchFolderCached(null, { force });
-      if (mySeq === navSeq) applyRootData(data);
+      if (mySeq === navSeq) {
+        openingFolderId = null;
+        applyRootData(data);
+      }
     } catch (err) {
-      if (mySeq === navSeq) setDriveStatus(err.message || "Could not load root folders.");
+      if (mySeq === navSeq) {
+        openingFolderId = null;
+        state.folders = prevState.folders;
+        state.files = prevState.files;
+        state.currentFolderId = prevState.currentFolderId;
+        renderDriveView();
+        setDriveStatus(err.message || "Could not load root folders.");
+      }
     }
   }
 
@@ -828,17 +877,22 @@
     if (!folderId) {
       return loadRootFolders({ force, fromPopstate });
     }
+    // Avoid cancelling/restarting when a user double-taps the same folder that is already loading.
+    if (!force && openingFolderId === folderId) return;
+
     const mySeq = ++navSeq;
+    openingFolderId = folderId;
     if (!fromPopstate) {
       pushFolderHistory(folderId);
     }
     const cached = !force ? readFolderCache(folderId) : null;
     if (cached) {
+      openingFolderId = null;
       applyFolderData(folderId, cached.data);
-      if (Date.now() - cached.ts > 45000) {
+      if (Date.now() - cached.ts > 90000) {
         fetchFolderCached(folderId, { force: false })
           .then((fresh) => {
-            if (mySeq === navSeq && state.currentFolderId === folderId) {
+            if (mySeq === navSeq && state.currentFolderId === folderId && !isSameFolderListing(cached.data, fresh)) {
               applyFolderData(folderId, fresh);
             }
           })
@@ -847,13 +901,28 @@
       return;
     }
 
+    const prevView = {
+      currentFolderId: state.currentFolderId,
+      breadcrumbs: state.breadcrumbs,
+      folders: state.folders,
+      files: state.files,
+    };
     setDriveStatus("");
     renderFolderSkeletons(3);
     try {
       const data = await fetchFolderCached(folderId, { force });
-      if (mySeq === navSeq) applyFolderData(folderId, data);
+      if (mySeq === navSeq) {
+        openingFolderId = null;
+        applyFolderData(folderId, data);
+      }
     } catch (err) {
       if (mySeq === navSeq) {
+        openingFolderId = null;
+        state.currentFolderId = prevView.currentFolderId;
+        state.breadcrumbs = prevView.breadcrumbs;
+        state.folders = prevView.folders;
+        state.files = prevView.files;
+        renderDriveView();
         setDriveStatus(err.message || "Could not open folder.");
         showToast(err.message || "Could not open folder.", true);
       }
@@ -2382,6 +2451,101 @@
       xhr.onerror = () => reject(new Error("Network error during upload to Google Drive."));
       xhr.send(file);
     });
+  }
+
+  /* ---------- Super Admin: Compact Drive Storage Summary ---------- */
+  const STORAGE_CACHE_TTL_MS = 30 * 60 * 1000;
+
+  function storageCacheKey() {
+    const emailTag = (state.user && state.user.email ? state.user.email : "anon")
+      .toLowerCase()
+      .replace(/[^a-z0-9._-]/g, "_");
+    return `uit_adm_storage_${emailTag}`;
+  }
+
+  function renderSuperStorage(data) {
+    const strip = el("superStorageStrip");
+    if (!strip || !state.user || state.user.role !== "super_admin") return;
+    strip.hidden = false;
+
+    const used = Number(data && data.account && data.account.usedBytes) || 0;
+    const limit = Number(data && data.account && data.account.limitBytes) || 0;
+    const quotaText = el("storageQuotaText");
+    const quotaBar = el("storageQuotaBar");
+    if (limit > 0) {
+      const pct = Math.min(100, Math.round((used / limit) * 100));
+      const free = Math.max(0, limit - used);
+      quotaText.textContent = `${formatBytes(used)} / ${formatBytes(limit)} · ${pct}% (${formatBytes(free)} free)`;
+      quotaBar.style.width = `${pct}%`;
+    } else {
+      quotaText.textContent = `${formatBytes(used)} used`;
+      quotaBar.style.width = "0%";
+    }
+
+    const dir = (data && data.directory) || {};
+    const dirBytes = Number(dir.totalBytes) || 0;
+    const dirFiles = Number(dir.totalFiles) || 0;
+    el("storageDirLabel").textContent = dir.name || "Notes Directory";
+    el("storageDirText").textContent = `${formatBytes(dirBytes)} · ${dirFiles} file${dirFiles === 1 ? "" : "s"}${dir.partial ? "+" : ""}`;
+
+    const pills = el("storageBranchPills");
+    pills.replaceChildren();
+    const branches = Array.isArray(dir.branches) ? dir.branches.slice(0, 6) : [];
+    if (branches.length === 0) {
+      pills.appendChild(node("span", "admin-storage-pill", "No files yet"));
+    } else {
+      branches.forEach((b) => {
+        pills.appendChild(node("span", "admin-storage-pill", `${b.name} ${formatBytes(b.bytes)}`));
+      });
+    }
+  }
+
+  async function loadSuperStorageStats({ force = false } = {}) {
+    if (!state.user || state.user.role !== "super_admin") return;
+    const strip = el("superStorageStrip");
+    if (!strip) return;
+    strip.hidden = false;
+
+    const btn = el("storageRefreshBtn");
+    if (!force) {
+      try {
+        const raw = localStorage.getItem(storageCacheKey());
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (parsed && parsed.data && Date.now() - Number(parsed.ts || 0) < STORAGE_CACHE_TTL_MS) {
+            renderSuperStorage(parsed.data);
+            return;
+          }
+        }
+      } catch {
+        // Ignore cache read error
+      }
+    }
+
+    if (btn) btn.disabled = true;
+    el("storageQuotaText").textContent = "Measuring…";
+    el("storageDirText").textContent = "Scanning…";
+    try {
+      const data = await api(`/api/admin/storage${force ? "?refresh=1" : ""}`);
+      try {
+        localStorage.setItem(storageCacheKey(), JSON.stringify({ data, ts: Date.now() }));
+      } catch {
+        // Ignore quota error
+      }
+      renderSuperStorage(data);
+    } catch (err) {
+      const msg = String((err && err.message) || "");
+      el("storageQuotaText").textContent = /unsupported/i.test(msg)
+        ? "Redeploy AdminCode.gs"
+        : "Unavailable";
+      el("storageDirText").textContent = /unsupported/i.test(msg) ? "New version needed" : "Tap ↻ to retry";
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  if (el("storageRefreshBtn")) {
+    el("storageRefreshBtn").addEventListener("click", () => loadSuperStorageStats({ force: true }));
   }
 
   /* ---------- Super Admin: Users & Granular Folder/Mini-Folder Permissions ---------- */

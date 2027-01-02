@@ -109,6 +109,28 @@
 
       <!-- TAB 1: Drive Manager -->
       <section id="tabDrive" class="admin-panel" aria-label="Drive Folder Manager">
+        <!-- Super Admin Only: Compact Drive Storage Summary Strip -->
+        <div id="superStorageStrip" class="admin-storage-strip" hidden>
+          <div class="admin-storage-item admin-storage-quota">
+            <div class="admin-storage-head">
+              <span class="admin-storage-label">Drive Quota</span>
+              <span id="storageQuotaText" class="admin-storage-value">—</span>
+            </div>
+            <div class="admin-progress-track admin-storage-track">
+              <div id="storageQuotaBar" class="admin-progress-bar"></div>
+            </div>
+          </div>
+          <div class="admin-storage-divider" aria-hidden="true"></div>
+          <div class="admin-storage-item admin-storage-dir">
+            <div class="admin-storage-head">
+              <span id="storageDirLabel" class="admin-storage-label">Notes Directory</span>
+              <span id="storageDirText" class="admin-storage-value">—</span>
+            </div>
+            <div id="storageBranchPills" class="admin-storage-pills"></div>
+          </div>
+          <button type="button" id="storageRefreshBtn" class="admin-btn admin-btn-ghost admin-btn-sm admin-storage-refresh" title="Refresh Drive storage stats" aria-label="Refresh Drive storage stats">↻</button>
+        </div>
+
         <div class="admin-card admin-toolbar-card">
           <div class="admin-breadcrumbs-row">
             <nav id="adminBreadcrumbs" class="admin-breadcrumbs" aria-label="Folder path"></nav>

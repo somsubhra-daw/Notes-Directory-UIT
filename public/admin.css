@@ -493,6 +493,92 @@
   font-size: 0.9rem;
 }
 
+/* ---------- Super Admin Compact Drive Storage Strip ---------- */
+.admin-storage-strip {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 11px 14px;
+  margin-bottom: 12px;
+  border-radius: 16px;
+  border: 1px solid rgba(245, 242, 237, 0.14);
+  background-color: var(--glass-bg);
+  flex-wrap: wrap;
+}
+
+.admin-storage-item {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+
+.admin-storage-quota {
+  flex: 1 1 200px;
+}
+
+.admin-storage-dir {
+  flex: 1.5 1 260px;
+}
+
+.admin-storage-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.admin-storage-label {
+  font-family: var(--font-heading);
+  font-size: 0.68rem;
+  font-weight: 400;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: rgba(245, 242, 237, 0.66);
+}
+
+.admin-storage-value {
+  font-size: 0.88rem;
+  font-weight: 700;
+  color: #F5F2ED;
+  white-space: nowrap;
+}
+
+.admin-storage-track {
+  height: 5px;
+}
+
+.admin-storage-divider {
+  width: 1px;
+  align-self: stretch;
+  background-color: rgba(245, 242, 237, 0.12);
+}
+
+.admin-storage-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.admin-storage-pill {
+  padding: 1px 7px;
+  border-radius: 999px;
+  border: 1px solid rgba(245, 242, 237, 0.14);
+  background-color: rgba(245, 242, 237, 0.05);
+  color: rgba(245, 242, 237, 0.8);
+  font-size: 0.72rem;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.admin-storage-refresh {
+  min-width: 34px;
+  padding: 0 9px;
+  font-size: 1rem;
+  flex-shrink: 0;
+}
+
 /* ---------- Drive Manager ---------- */
 .admin-breadcrumbs-row {
   display: flex;
@@ -1490,5 +1576,9 @@
 
   .admin-install-hero {
     align-items: flex-start;
+  }
+
+  .admin-storage-divider {
+    display: none;
   }
 }
