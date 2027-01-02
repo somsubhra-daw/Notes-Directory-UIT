@@ -142,6 +142,8 @@
   const installBanner = document.getElementById("installBanner");
   const installDesc = document.getElementById("installDesc");
   const installAppBtn = document.getElementById("installAppBtn");
+  const settingsInstallRow = document.getElementById("settingsInstallRow");
+  const settingsInstallBtn = document.getElementById("settingsInstallBtn");
   const dismissInstallBtn = document.getElementById("dismissInstallBtn");
   const laterInstallBtn = document.getElementById("laterInstallBtn");
 
@@ -3521,6 +3523,7 @@
       // Ignore storage errors
     }
     if (installBanner) installBanner.hidden = true;
+    if (settingsInstallRow) settingsInstallRow.hidden = true;
   }
 
   function dismissInstallPrompt() {
@@ -3571,7 +3574,10 @@
       navigator.serviceWorker.register("/sw.js").catch(() => {});
     }
 
-    if (isAlreadyInstalled()) return;
+    if (isAlreadyInstalled()) {
+      if (settingsInstallRow) settingsInstallRow.hidden = true;
+      return;
+    }
 
     window.addEventListener("beforeinstallprompt", (event) => {
       event.preventDefault();
@@ -3594,26 +3600,34 @@
     }
   }
 
-  if (installAppBtn) {
-    installAppBtn.addEventListener("click", async () => {
-      if (deferredInstallPrompt) {
-        deferredInstallPrompt.prompt();
-        try {
-          const choice = await deferredInstallPrompt.userChoice;
-          if (choice && choice.outcome === "accepted") {
-            markAppInstalled();
-          } else {
-            dismissInstallPrompt();
-          }
-        } catch {
+  async function triggerMainInstall() {
+    if (deferredInstallPrompt) {
+      deferredInstallPrompt.prompt();
+      try {
+        const choice = await deferredInstallPrompt.userChoice;
+        if (choice && choice.outcome === "accepted") {
+          markAppInstalled();
+        } else {
           dismissInstallPrompt();
         }
-        deferredInstallPrompt = null;
-        return;
+      } catch {
+        dismissInstallPrompt();
       }
+      deferredInstallPrompt = null;
+      return;
+    }
 
-      dismissInstallPrompt();
-      showToast(getManualInstallHint());
+    dismissInstallPrompt();
+    showToast(getManualInstallHint());
+  }
+
+  if (installAppBtn) {
+    installAppBtn.addEventListener("click", triggerMainInstall);
+  }
+  if (settingsInstallBtn) {
+    settingsInstallBtn.addEventListener("click", () => {
+      if (typeof closeSettingsMenu === "function") closeSettingsMenu();
+      triggerMainInstall();
     });
   }
 

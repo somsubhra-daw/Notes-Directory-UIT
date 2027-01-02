@@ -33,11 +33,39 @@
 const DEPT_REGEX = /^[A-Za-z0-9 _-]{1,32}$/;
 const FILE_ID_REGEX = /^[A-Za-z0-9_-]{10,80}$/;
 const ALLOWED_LINK_HOSTS = new Set(["drive.google.com", "docs.google.com"]);
-const EDGE_CACHE_TTL_SECONDS = 30; // 30s per Cloudflare PoP (fast updates, 0 KV reads on hits)
-const DIR_SWR_INTERVAL_SECONDS = 45; // 45s background revalidate (instant loads + fast sync!)
+const EDGE_CACHE_TTL_SECONDS = 60; // 1 min per Cloudflare PoP (0 KV reads on hits; purged instantly on mutations)
+const DIR_SWR_INTERVAL_SECONDS = 90; // 90s background revalidate (fast sync + gentle on Apps Script & KV free tier)
 const DIR_KV_TTL_SECONDS = 604800; // 7 days global KV fallback TTL
 const DIR_KV_FORCE_REFRESH_SECONDS = 3600; // Refresh KV timestamp at most hourly if unchanged
 const REFRESH_COOLDOWN_SECONDS = 5;
+
+async function serveNotFoundPage(env, reqUrl, extraHeaders = {}) {
+  try {
+    const resp = await env.ASSETS.fetch(new Request(`${reqUrl.origin}/404.html`, { method: "GET" }));
+    if (resp && resp.ok) {
+      const h = new Headers(resp.headers);
+      h.set("Content-Type", "text/html; charset=utf-8");
+      h.set("Cache-Control", "no-store");
+      h.set("X-Robots-Tag", "noindex, noarchive, nosnippet, noai, noimageai");
+      h.set("X-Content-Type-Options", "nosniff");
+      h.set("X-Frame-Options", "DENY");
+      h.set("Referrer-Policy", "no-referrer");
+      for (const [k, v] of Object.entries(extraHeaders)) h.set(k, v);
+      return new Response(resp.body, { status: 404, statusText: "Not Found", headers: h });
+    }
+  } catch {
+    // Fallback to plain text if asset lookup fails
+  }
+  return new Response("404 — Page Not Found", {
+    status: 404,
+    headers: {
+      "Content-Type": "text/plain; charset=utf-8",
+      "Cache-Control": "no-store",
+      "X-Robots-Tag": "noindex, noarchive, nosnippet, noai, noimageai",
+      ...extraHeaders,
+    },
+  });
+}
 const API_RATE_WINDOW_SECONDS = 60;
 const API_MAX_REQUESTS_PER_WINDOW = 60; // Per-IP anti-scraper guard on /api/directory & /api/pdf
 const TRAP_BAN_SECONDS = 600; // 10 min ban for bots hitting hidden /api/trap honeypot
@@ -269,14 +297,7 @@ async function handleWorkerRequest(request, env, ctx) {
     }
 
     if (path === "/admin" || path === "/admin.html" || path === "/vegetable.html") {
-      return new Response("Not found", {
-        status: 404,
-        headers: {
-          "Content-Type": "text/plain; charset=utf-8",
-          "Cache-Control": "no-store",
-          "X-Robots-Tag": "noindex, noarchive, nosnippet, noai, noimageai",
-        },
-      });
+      return serveNotFoundPage(env, url);
     }
 
     if (path === "/vegetable") {
@@ -361,6 +382,13 @@ async function handleWorkerRequest(request, env, ctx) {
     }
 
     const assetResp = await env.ASSETS.fetch(request);
+    if (assetResp.status === 404) {
+      const accept = String(request.headers.get("Accept") || "").toLowerCase();
+      const looksLikePage = accept.includes("text/html") || !/\.[a-z0-9]{1,8}$/i.test(path);
+      if (looksLikePage) {
+        return serveNotFoundPage(env, url);
+      }
+    }
     const headers = new Headers(assetResp.headers);
     if (path === "/tutor.html") {
       headers.set("X-Robots-Tag", "noindex, noarchive, nosnippet, noai, noimageai");
@@ -2561,24 +2589,25 @@ async function handleUploadFinishRequest(request, env, ctx, reqUrl) {
     `${reqUrl.origin}/api/directory?dept=${encodeURIComponent(safeDept)}`,
     { method: "GET" }
   );
-  const kvDeletePromise =
-    env.TUTOR_CACHE && typeof env.TUTOR_CACHE.delete === "function"
-      ? Promise.all([
-          env.TUTOR_CACHE.delete("dir_v1_CSE").catch(() => {}),
-          env.TUTOR_CACHE.delete(`dir_v1_${safeDept}`).catch(() => {}),
-        ])
-      : Promise.resolve();
+  const cseLockKey = new Request(`${reqUrl.origin}/__dir_swr_lock_CSE`, { method: "GET" });
+  const branchLockKey = new Request(
+    `${reqUrl.origin}/__dir_swr_lock_${encodeURIComponent(safeDept)}`,
+    { method: "GET" }
+  );
+
+  // Use free Edge Cache purge instead of KV delete() to protect Cloudflare's 1,000 deletes/day free tier!
+  const purgeTasks = [
+    cache.put(rateKey, updatedRateResp),
+    cache.delete(dirCacheKey),
+    cache.delete(branchDirCacheKey),
+    cache.delete(cseLockKey),
+    cache.delete(branchLockKey),
+  ];
 
   if (ctx && typeof ctx.waitUntil === "function") {
-    ctx.waitUntil(cache.put(rateKey, updatedRateResp));
-    ctx.waitUntil(cache.delete(dirCacheKey));
-    ctx.waitUntil(cache.delete(branchDirCacheKey));
-    ctx.waitUntil(kvDeletePromise);
+    ctx.waitUntil(Promise.all(purgeTasks));
   } else {
-    await cache.put(rateKey, updatedRateResp);
-    await cache.delete(dirCacheKey);
-    await cache.delete(branchDirCacheKey);
-    await kvDeletePromise;
+    await Promise.all(purgeTasks);
   }
 
   const sanitizedFile = sanitizeItems([result.file])[0] || null;
@@ -2757,24 +2786,25 @@ async function handleUploadRequest(request, env, ctx, reqUrl) {
     `${reqUrl.origin}/api/directory?dept=${encodeURIComponent(safeDept)}`,
     { method: "GET" }
   );
-  const kvDeletePromise =
-    env.TUTOR_CACHE && typeof env.TUTOR_CACHE.delete === "function"
-      ? Promise.all([
-          env.TUTOR_CACHE.delete("dir_v1_CSE").catch(() => {}),
-          env.TUTOR_CACHE.delete(`dir_v1_${safeDept}`).catch(() => {}),
-        ])
-      : Promise.resolve();
+  const cseLockKey = new Request(`${reqUrl.origin}/__dir_swr_lock_CSE`, { method: "GET" });
+  const branchLockKey = new Request(
+    `${reqUrl.origin}/__dir_swr_lock_${encodeURIComponent(safeDept)}`,
+    { method: "GET" }
+  );
+
+  // Use free Edge Cache purge instead of KV delete() to protect Cloudflare's 1,000 deletes/day free tier!
+  const purgeTasks = [
+    cache.put(rateKey, updatedRateResp),
+    cache.delete(dirCacheKey),
+    cache.delete(branchDirCacheKey),
+    cache.delete(cseLockKey),
+    cache.delete(branchLockKey),
+  ];
 
   if (ctx && typeof ctx.waitUntil === "function") {
-    ctx.waitUntil(cache.put(rateKey, updatedRateResp));
-    ctx.waitUntil(cache.delete(dirCacheKey));
-    ctx.waitUntil(cache.delete(branchDirCacheKey));
-    ctx.waitUntil(kvDeletePromise);
+    ctx.waitUntil(Promise.all(purgeTasks));
   } else {
-    await cache.put(rateKey, updatedRateResp);
-    await cache.delete(dirCacheKey);
-    await cache.delete(branchDirCacheKey);
-    await kvDeletePromise;
+    await Promise.all(purgeTasks);
   }
 
   const sanitizedFile = sanitizeItems([result.file])[0] || null;
@@ -3539,7 +3569,7 @@ async function sendWebPushNotification(sub, payloadObj, vapidPub, vapidPriv, sub
    ========================================================================== */
 
 const ADMIN_SESSION_COOKIE = "uit_admin_session";
-const ADMIN_SESSION_TTL_SECONDS = 60 * 60 * 24; // 24 hours
+const ADMIN_SESSION_TTL_SECONDS = 60 * 60 * 24 * 7; // 7 days absolute cap (idle timeout governs expiry at 2 days)
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const GOOGLE_JWKS_URL = "https://www.googleapis.com/oauth2/v3/certs";
 
@@ -3575,7 +3605,7 @@ function getValidatedAdminUpstream(env) {
   return { upstreamUrl: parsed, secret };
 }
 
-const ADMIN_SESSION_IDLE_SECONDS = 15 * 60; // 15-min inactivity timeout
+const ADMIN_SESSION_IDLE_SECONDS = 2 * 24 * 60 * 60; // 2-day inactivity timeout
 const ADMIN_LOGIN_IP_MAX_ATTEMPTS = 10;
 const ADMIN_LOGIN_IP_WINDOW_SECONDS = 10 * 60;
 const ADMIN_LOGIN_EMAIL_MAX_ATTEMPTS = 5;
@@ -3935,7 +3965,7 @@ async function getAdminSessionUser(request, env, { touchActivity = true } = {}) 
     return { error: "Session expired or revoked. Please sign in again.", status: 401 };
   }
 
-  // Enforce strict 15-minute server-side inactivity timeout
+  // Enforce 2-day server-side inactivity timeout
   const lastActivity = Number(row.last_activity_at) || 0;
   if (lastActivity > 0 && nowSec - lastActivity >= ADMIN_SESSION_IDLE_SECONDS) {
     await env.ADMIN_DB.batch([
@@ -3943,7 +3973,7 @@ async function getAdminSessionUser(request, env, { touchActivity = true } = {}) 
       env.ADMIN_DB.prepare(`DELETE FROM admin_session_meta WHERE token_hash = ?`).bind(tokenHash),
     ]).catch(() => {});
     return {
-      error: "Session paused after 15 minutes of inactivity. Verifying your Google account…",
+      error: "Session paused after 2 days of inactivity. Verifying your Google account…",
       code: "SESSION_IDLE_EXPIRED",
       status: 401,
     };
@@ -4248,21 +4278,10 @@ async function getOwnedIdSetForEmail(env, ownerEmail, itemIds) {
 async function invalidateAllDirectoryCaches(env, ctx, reqUrl) {
   const edgeCache = caches.default;
   const tasks = [bumpAdminDriveCacheVer(reqUrl, ctx)];
-  const commonDepts = new Set(["CSE", "IT", "ECE", "EE", "CE", "ME", "AEIE"]);
+  const commonDepts = ["CSE", "IT", "ECE", "EE", "CE", "ME", "AEIE"];
 
-  if (env.TUTOR_CACHE && typeof env.TUTOR_CACHE.list === "function") {
-    try {
-      const listed = await env.TUTOR_CACHE.list({ prefix: "dir_v1_" });
-      for (const k of listed.keys || []) {
-        const dept = k.name.replace(/^dir_v1_/, "");
-        if (dept) commonDepts.add(dept);
-        tasks.push(env.TUTOR_CACHE.delete(k.name).catch(() => {}));
-      }
-    } catch {
-      // Fall back to common departments
-    }
-  }
-
+  // Purge ONLY Cloudflare Edge Cache (unlimited & free!).
+  // Never call KV.list() or KV.delete() here — avoids hitting Cloudflare's 1,000/day free-tier KV limit!
   for (const d of commonDepts) {
     tasks.push(
       edgeCache
@@ -4274,15 +4293,11 @@ async function invalidateAllDirectoryCaches(env, ctx, reqUrl) {
         .delete(new Request(`${reqUrl.origin}/__dir_swr_lock_${encodeURIComponent(d)}`, { method: "GET" }))
         .catch(() => {})
     );
-    if (env.TUTOR_CACHE && typeof env.TUTOR_CACHE.delete === "function") {
-      tasks.push(env.TUTOR_CACHE.delete(`dir_v1_${d}`).catch(() => {}));
-    }
   }
 
-  // Wait for cache deletion so subsequent reads never see stale data,
-  // then immediately pre-warm CSE in the background so the next visitor gets an instant hit!
   await Promise.all(tasks);
 
+  // Immediately pre-warm CSE in the background so KV is overwritten in place (0 deletes, 0 lists, <= 1 write if changed!).
   const pubConfig = getValidatedUpstreamUrl(env);
   if (!pubConfig.error && ctx && typeof ctx.waitUntil === "function") {
     ctx.waitUntil(

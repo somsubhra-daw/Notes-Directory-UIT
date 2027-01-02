@@ -26,7 +26,7 @@
       return null;
     }
   })();
-  const DEFAULT_IDLE_TIMEOUT_MS = 15 * 60 * 1000; // 15 minutes inactivity timeout
+  const DEFAULT_IDLE_TIMEOUT_MS = 2 * 24 * 60 * 60 * 1000; // 2 days inactivity timeout
   const ALERT_POLL_INTERVAL_MS = 15 * 1000; // 15s real-time polling while tab visible
 
   let deferredInstallPrompt = null;
@@ -160,7 +160,7 @@
     state.user = null;
     state.csrfToken = "";
     skipAutoSelectNext = false;
-    setIdleHint(message || "Session paused after 15 minutes of inactivity — verifying your Google account…");
+    setIdleHint(message || "Session paused after 2 days of inactivity — verifying your Google account…");
     showLoginError("");
     renderAuthGate({ autoVerify: true });
   }
@@ -3151,7 +3151,7 @@
         return;
       }
     } catch (err) {
-      if (err && /15 minutes/i.test(String(err.message || ""))) {
+      if (err && /2 days|inactivity/i.test(String(err.message || ""))) {
         triggerIdleReverify(err.message);
         return;
       }

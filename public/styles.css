@@ -6743,6 +6743,135 @@ body {
   user-select: none;
 }
 
+/* ---------- Settings Menu: Install Web App Button ---------- */
+.settings-install-row {
+  padding-top: 10px;
+  margin-top: 8px;
+  border-top: 1px solid var(--border);
+}
+
+.settings-install-btn {
+  width: 100%;
+  min-height: 38px;
+  padding: 0 14px;
+  border-radius: 999px;
+  border: 1px solid var(--accent-crimson);
+  background-color: var(--accent-crimson);
+  color: #F5F2ED;
+  font-family: var(--font-heading);
+  font-size: 0.72rem;
+  font-weight: 400;
+  letter-spacing: 0.04em;
+  cursor: pointer;
+  transition: opacity 0.14s ease, transform 0.08s ease;
+}
+
+.settings-install-btn:hover {
+  opacity: 0.92;
+}
+
+.settings-install-btn:active {
+  transform: scale(0.98);
+}
+
+/* ---------- Custom 404 Page (Solid Black · Crimson · Off-White, Zero Gradients) ---------- */
+.notfound-body {
+  min-height: 100vh;
+  min-height: 100dvh;
+  margin: 0;
+  background-color: #0B0B0B;
+  color: #F5F2ED;
+  font-family: var(--font-sans);
+  overflow-x: hidden;
+}
+
+.notfound-shell {
+  position: relative;
+  z-index: 2;
+  min-height: 100vh;
+  min-height: 100dvh;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 28px 16px;
+}
+
+.notfound-card {
+  width: 100%;
+  max-width: 440px;
+  padding: 36px 26px;
+  border-radius: 24px;
+  border: 1px solid var(--accent-crimson-border);
+  background-color: var(--glass-bg-strong);
+  backdrop-filter: blur(22px);
+  -webkit-backdrop-filter: blur(22px);
+  text-align: center;
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.72);
+}
+
+.notfound-logo-wrap {
+  width: 58px;
+  height: 58px;
+  margin: 0 auto 14px;
+  border-radius: 50%;
+  background-color: #F5F2ED;
+  border: 2px solid #8B0D1A;
+  padding: 4px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.notfound-code {
+  margin: 0;
+  font-family: var(--font-heading);
+  font-size: clamp(3rem, 11vw, 4.4rem);
+  line-height: 1;
+  color: #8B0D1A;
+  letter-spacing: 0.04em;
+}
+
+.notfound-title {
+  margin: 10px 0 8px;
+  font-family: var(--font-heading);
+  font-size: 1.25rem;
+  font-weight: 400;
+  color: #F5F2ED;
+}
+
+.notfound-text {
+  margin: 0 0 24px;
+  font-size: 1rem;
+  line-height: 1.5;
+  color: rgba(245, 242, 237, 0.72);
+}
+
+.notfound-actions {
+  display: flex;
+  justify-content: center;
+}
+
+.notfound-btn-primary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px;
+  padding: 0 22px;
+  border-radius: 999px;
+  background-color: #8B0D1A;
+  border: 1px solid #8B0D1A;
+  color: #F5F2ED;
+  font-family: var(--font-heading);
+  font-size: 0.76rem;
+  letter-spacing: 0.04em;
+  text-decoration: none;
+  transition: opacity 0.14s ease;
+}
+
+.notfound-btn-primary:hover {
+  opacity: 0.9;
+}
+
 :root[data-theme="light"] .search-route-sep {
   color: rgba(11, 11, 11, 0.42);
 }
